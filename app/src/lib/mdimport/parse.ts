@@ -12,6 +12,8 @@ import { paneCount } from "../layout";
 import { hasVisibleRich } from "../text";
 import {
   MarkdownImportError,
+  type MdBulletItem,
+  type MdBulletNote,
   type MdBulletsBlock,
   type MdBlock,
   type MdCover,
@@ -104,6 +106,19 @@ function parseBooleanAttr(value: string | undefined, line: number, name: string)
   return value === "true";
 }
 
+function parseOffsetAttr(
+  value: string | undefined,
+  line: number,
+  name: string,
+): number | undefined {
+  if (value === undefined) return undefined;
+  const number = Number(value);
+  if (!Number.isFinite(number)) {
+    fail(line, `${name} 必须是数字`);
+  }
+  return number;
+}
+
 function parsePane(
   attrs: Record<string, string>,
   layout: SlideLayout,
@@ -144,6 +159,11 @@ function parseAttrs(source: string, line: number): Record<string, string> {
       let closed = false;
       while (index < source.length) {
         const char = source[index];
+        if (char === "\\" && source[index + 1] === "\\") {
+          value += "\\";
+          index += 2;
+          continue;
+        }
         if (char === "\\" && source[index + 1] === "\"") {
           value += "\"";
           index += 2;
@@ -328,30 +348,61 @@ function visibleBulletText(text: string, line: number) {
   if (!hasVisibleRich(text)) fail(line, "要点或辅助说明不能为空");
 }
 
+function stripContinuationPrefix(raw: string, indent: number): string {
+  const rest = raw.slice(indent + 1);
+  return rest.startsWith(" ") ? rest.slice(1) : rest;
+}
+
 function parseBulletBody(lines: Array<{ text: string; line: number }>): MdBulletsBlock["items"] {
   const items: MdBulletsBlock["items"] = [];
+  let currentItem: MdBulletItem | null = null;
+  let currentNote: MdBulletNote | null = null;
+
   for (const { text: raw, line } of lines) {
     const text = raw.trimEnd();
     if (!text.trim()) continue;
-    if (/^\t/.test(text)) fail(line, "要点块只能使用两个空格缩进，不能使用制表符");
-    if (/^    -/.test(text)) fail(line, "要点块只允许两级：要点和两空格缩进的辅助说明");
+    if (/^\t/.test(text)) fail(line, "要点块只能使用空格缩进，不能使用制表符");
+    if (/^    -/.test(text)) {
+      fail(line, "辅助说明只能有一层，续行请用四个空格加 | ");
+    }
     if (/^  - /.test(text)) {
-      if (items.length === 0) fail(line, "辅助说明前必须先有要点");
+      if (!currentItem) fail(line, "辅助说明前必须先有要点");
       const parsed = stripCenterMarker(raw.slice(4));
       visibleBulletText(parsed.text, line);
-      items[items.length - 1].notes.push({
-        text: parsed.text,
-        center: parsed.center,
-      });
+      currentNote = { lines: [{ text: parsed.text, center: parsed.center }] };
+      currentItem.notes.push(currentNote);
+      continue;
+    }
+    if (/^    \|/.test(text)) {
+      if (!currentNote) fail(line, "辅助说明续行前必须先有辅助说明");
+      const parsed = stripCenterMarker(stripContinuationPrefix(raw, 4));
+      currentNote.lines.push({ text: parsed.text, center: parsed.center });
+      continue;
+    }
+    if (/^  \|/.test(text)) {
+      if (!currentItem) fail(line, "要点续行前必须先有要点");
+      if (currentItem.notes.length > 0) {
+        fail(line, "要点续行必须写在辅助说明之前");
+      }
+      const parsed = stripCenterMarker(stripContinuationPrefix(raw, 2));
+      currentItem.lines.push({ text: parsed.text, center: parsed.center });
       continue;
     }
     if (/^- /.test(text)) {
       const parsed = stripCenterMarker(raw.slice(2));
       visibleBulletText(parsed.text, line);
-      items.push({ text: parsed.text, center: parsed.center, notes: [] });
+      currentItem = {
+        lines: [{ text: parsed.text, center: parsed.center }],
+        notes: [],
+      };
+      currentNote = null;
+      items.push(currentItem);
       continue;
     }
-    fail(line, "要点块只允许 “- 要点” 和 “  - 辅助说明” 两种行");
+    fail(
+      line,
+      "要点块只允许 “- 要点”、“  | 要点续行”、“  - 辅助说明” 和 “    | 辅助说明续行” 四种行",
+    );
   }
   if (items.length === 0) fail(lines[0]?.line ?? 1, "要点块至少需要一条要点");
   return items;
@@ -367,6 +418,11 @@ function splitPipeRow(raw: string, line: number): string[] {
   let current = "";
   for (let index = 0; index < inner.length; index += 1) {
     const char = inner[index];
+    if (char === "\\" && inner[index + 1] === "\\") {
+      current += "\\";
+      index += 1;
+      continue;
+    }
     if (char === "\\" && inner[index + 1] === "|") {
       current += "|";
       index += 1;
@@ -471,15 +527,24 @@ interface PendingBlock {
 function finishBlockInner(pending: PendingBlock, slide: MdSlide): MdBlock {
   const { kind, attrs, pane, line, body } = pending;
   const allowedByKind: Record<string, string[]> = {
-    definition: ["pane", "label", "align", "centered"],
-    theorem: ["pane", "label", "align", "centered"],
-    consensus: ["pane", "label", "align", "centered"],
-    group: ["pane", "label", "align", "centered"],
-    bullets: ["pane", "title", "centered"],
-    figure: ["pane", "src", "caption", "scale", "centered"],
-    table: ["pane", "caption", "placement", "firstColumnHeader", "scale", "centered"],
-    code: ["pane", "title", "centered"],
-    references: ["pane", "title", "centered"],
+    definition: ["pane", "label", "align", "centered", "offsetX", "offsetY"],
+    theorem: ["pane", "label", "align", "centered", "offsetX", "offsetY"],
+    consensus: ["pane", "label", "align", "centered", "offsetX", "offsetY"],
+    group: ["pane", "label", "align", "centered", "offsetX", "offsetY"],
+    bullets: ["pane", "title", "centered", "offsetX", "offsetY"],
+    figure: ["pane", "src", "caption", "scale", "centered", "offsetX", "offsetY"],
+    table: [
+      "pane",
+      "caption",
+      "placement",
+      "firstColumnHeader",
+      "scale",
+      "centered",
+      "offsetX",
+      "offsetY",
+    ],
+    code: ["pane", "title", "centered", "offsetX", "offsetY"],
+    references: ["pane", "title", "centered", "offsetX", "offsetY"],
     footnote: [],
   };
   for (const key of Object.keys(attrs)) {
@@ -547,11 +612,11 @@ function finishBlockInner(pending: PendingBlock, slide: MdSlide): MdBlock {
       items.push(item);
     }
     if (items.length === 0) fail(line, "references 内容块至少要有一条文献");
-    const title = attrs.title?.trim();
+    const title = attrs.title;
     return {
       kind: "references",
       pane,
-      ...(title ? { title } : {}),
+      ...(title !== undefined ? { title } : {}),
       items,
       line,
     };
@@ -583,11 +648,8 @@ function finishBlockInner(pending: PendingBlock, slide: MdSlide): MdBlock {
     }
     const src = nonEmpty(attrs.src ?? "", line, "figure 必须写 src");
     validateImageSource(src, line);
-    const caption = nonEmpty(
-      attrs.caption ?? "",
-      line,
-      "figure 必须写 caption",
-    );
+    if (attrs.caption === undefined) fail(line, "figure 必须写 caption");
+    const caption = attrs.caption;
     const block: MdFigureBlock = {
       kind: "figure",
       pane,
@@ -599,7 +661,8 @@ function finishBlockInner(pending: PendingBlock, slide: MdSlide): MdBlock {
     return block;
   }
 
-  const caption = nonEmpty(attrs.caption ?? "", line, "table 必须写 caption");
+  if (attrs.caption === undefined) fail(line, "table 必须写 caption");
+  const caption = attrs.caption;
   const placement = attrs.placement ?? "center";
   if (placement !== "left" && placement !== "center" && placement !== "right") {
     fail(line, "placement 必须是 left、center 或 right");
@@ -622,12 +685,26 @@ function finishBlockInner(pending: PendingBlock, slide: MdSlide): MdBlock {
 
 function finishBlock(pending: PendingBlock, slide: MdSlide): MdBlock {
   const block = finishBlockInner(pending, slide);
-  if (block.kind !== "footnote" && pending.attrs.centered !== undefined) {
-    block.centered = parseBooleanAttr(
-      pending.attrs.centered,
+  if (block.kind !== "footnote") {
+    if (pending.attrs.centered !== undefined) {
+      block.centered = parseBooleanAttr(
+        pending.attrs.centered,
+        pending.line,
+        "centered",
+      );
+    }
+    const offsetX = parseOffsetAttr(
+      pending.attrs.offsetX,
       pending.line,
-      "centered",
+      "offsetX",
     );
+    const offsetY = parseOffsetAttr(
+      pending.attrs.offsetY,
+      pending.line,
+      "offsetY",
+    );
+    if (offsetX !== undefined) block.offsetX = offsetX;
+    if (offsetY !== undefined) block.offsetY = offsetY;
   }
   return block;
 }

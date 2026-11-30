@@ -12,6 +12,9 @@ export type IconName =
   | "trash"
   | "folder"
   | "download"
+  | "upload"
+  | "undo"
+  | "redo"
   | "close"
   | "check"
   | "document"
@@ -54,6 +57,24 @@ const paths: Record<IconName, ReactElement> = {
     <>
       <path d="M12 4v11m0 0l-4-4m4 4l4-4" />
       <path d="M5 19h14" />
+    </>
+  ),
+  upload: (
+    <>
+      <path d="M12 20V9m0 0L8 13m4-4l4 4" />
+      <path d="M5 5h14" />
+    </>
+  ),
+  undo: (
+    <>
+      <path d="M9 14L4 9l5-5" />
+      <path d="M4 9h8a6 6 0 016 6v1" />
+    </>
+  ),
+  redo: (
+    <>
+      <path d="M15 14l5-5-5-5" />
+      <path d="M20 9h-8a6 6 0 00-6 6v1" />
     </>
   ),
   close: <path d="M6 6l12 12M18 6L6 18" />,

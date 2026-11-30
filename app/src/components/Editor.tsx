@@ -3,6 +3,7 @@ import {
   createContext,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -25,7 +26,6 @@ import type {
   Slide,
   SlideLayout,
   TableBlock,
-  TextBlock,
   ThemeId,
 } from "../types";
 import { blockKindLabel, coverSizeLabel } from "../types";
@@ -37,16 +37,38 @@ import {
   relayoutSlide,
   SLIDE_LAYOUTS,
 } from "../lib/layout";
-import { makeBlock, makeBulletItem, makeBulletsBlock, makeSection, makeSlide, uid } from "../data";
+import {
+  cloneSlide,
+  makeBlock,
+  makeBulletItem,
+  makeBulletsBlock,
+  makeSection,
+  makeSlide,
+  uid,
+} from "../data";
 import { blockHasVisibleContent, plainText } from "../lib/text";
 import { parseRich, splitRichLines, type RichMark } from "../lib/richtext";
 import { exportPptx } from "../lib/pptx";
 import { makeEdgePresentationPdf } from "../lib/pdfCompat";
-import { buildAiPackage, buildLatexZip } from "../lib/export";
+import {
+  buildAiPackage,
+  buildLatexZip,
+  buildMarkdownSpecExport,
+} from "../lib/export";
+import { buildMarkdownBundle } from "../lib/mdexport/bundle";
+import { parseDeckMarkdown } from "../lib/mdimport/parse";
+import { buildProjectFromDeck } from "../lib/mdimport/build";
+import { MarkdownImportError } from "../lib/mdimport/types";
 import { CompileError, compileProject, describeCompileError } from "../lib/compile";
 import { auditWebLayout } from "../lib/layoutAudit";
 import type { GeneratedDeck } from "../lib/texgen/generate";
-import { isDesktop, pickYamlFile, saveExport } from "../lib/backend";
+import {
+  importMarkdownAssets,
+  isDesktop,
+  pickMarkdownFile,
+  pickYamlFile,
+  saveExport,
+} from "../lib/backend";
 import { endingDate, endingPresenter, endingTitle } from "../lib/ending";
 import { parseProject } from "../lib/project/schema";
 import yaml from "js-yaml";
@@ -78,6 +100,56 @@ const variantClass: Record<RichVariant, string> = {
   groupTitle: "rich-editor compact group-title",
   cell: "rich-editor cell",
 };
+
+type SlideDropKind = "slide" | "section" | "placeholder";
+
+interface SlideDropTarget {
+  sectionId: string;
+  renderIndex: number;
+  kind: SlideDropKind;
+}
+
+function sameSlideDrop(
+  left: SlideDropTarget | null,
+  right: SlideDropTarget | null,
+): boolean {
+  if (!left || !right) return left === right;
+  return (
+    left.sectionId === right.sectionId &&
+    left.renderIndex === right.renderIndex &&
+    left.kind === right.kind
+  );
+}
+
+function slideInsertionIndex(
+  drop: SlideDropTarget,
+  sourceSectionId: string,
+  sourceIndex: number,
+): number {
+  let index = drop.renderIndex;
+  if (drop.sectionId === sourceSectionId && sourceIndex < index) {
+    index -= 1;
+  }
+  return Math.max(0, index);
+}
+
+function slideAutoScrollVelocity(
+  pointerY: number,
+  top: number,
+  bottom: number,
+  edge = 40,
+  max = 14,
+): number {
+  if (pointerY < top + edge) {
+    const ratio = Math.min(1, Math.max(0, (top + edge - pointerY) / edge));
+    return -max * ratio;
+  }
+  if (pointerY > bottom - edge) {
+    const ratio = Math.min(1, Math.max(0, (pointerY - (bottom - edge)) / edge));
+    return max * ratio;
+  }
+  return 0;
+}
 
 const BLOCK_KINDS: BlockKind[] = [
   "definition",
@@ -849,6 +921,7 @@ export function Editor({
     () => project.sections[0]?.id ?? "",
   );
   const [exportOpen, setExportOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const [addMenuOpen, setAddMenuOpen] = useState(false);
@@ -873,15 +946,15 @@ export function Editor({
   const [slideDrag, setSlideDrag] = useState<{
     id: string;
     title: string;
+    page: number;
+    width: number;
     x: number;
     y: number;
+    grabOffsetX: number;
+    grabOffsetY: number;
     active: boolean;
   } | null>(null);
-  const [slideDrop, setSlideDrop] = useState<{
-    sectionId: string;
-    index: number;
-    kind: "slide" | "section";
-  } | null>(null);
+  const [slideDrop, setSlideDrop] = useState<SlideDropTarget | null>(null);
   const [blockDrag, setBlockDrag] = useState<{
     id: string;
     title: string;
@@ -901,21 +974,28 @@ export function Editor({
   const [dirty, setDirty] = useState(true);
   const [layoutPreview, setLayoutPreview] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const dragRef = useRef<{
+  const slideDragRef = useRef<{
     id: string;
     title: string;
+    page: number;
     sectionId: string;
     index: number;
     pointerId: number;
     startX: number;
     startY: number;
+    pointerX: number;
+    pointerY: number;
     active: boolean;
+    needsHitTest: boolean;
+    grabOffsetX: number;
+    grabOffsetY: number;
+    width: number;
   } | null>(null);
-  const dropRef = useRef<{
-    sectionId: string;
-    index: number;
-    kind: "slide" | "section";
-  } | null>(null);
+  const slideDropRef = useRef<SlideDropTarget | null>(null);
+  const railRef = useRef<HTMLDivElement>(null);
+  const ghostRef = useRef<HTMLDivElement>(null);
+  const slideRafRef = useRef<number | null>(null);
+  const flipRectsRef = useRef<Map<string, number> | null>(null);
   const blockDragRef = useRef<{
     id: string;
     title: string;
@@ -927,7 +1007,7 @@ export function Editor({
     active: boolean;
   } | null>(null);
   const blockDropRef = useRef<{ pane: number; index: number } | null>(null);
-  const suppressSlideClick = useRef(false);
+  const suppressSlideClickUntil = useRef(0);
   const sectionClickTimer = useRef<number | null>(null);
   const compileJob = useRef(0);
   const compilingRef = useRef(false);
@@ -940,6 +1020,135 @@ export function Editor({
     projectRef.current = next;
     onChange(next);
   };
+
+  const ensureSelection = (next: Project) => {
+    if (
+      selectedId === "cover" ||
+      selectedId === "toc" ||
+      selectedId === "ending"
+    ) {
+      return;
+    }
+    const section = next.sections.find((item) =>
+      item.slides.some((slide) => slide.id === selectedId),
+    );
+    if (section) {
+      setSelectedSectionId(section.id);
+      return;
+    }
+    const firstSection = next.sections[0];
+    setSelectedSectionId(firstSection?.id ?? "");
+    setSelectedId(firstSection?.slides[0]?.id ?? "toc");
+  };
+
+  const [, forceHistory] = useState(0);
+  const historyRef = useRef<{ undo: Project[]; redo: Project[] }>({
+    undo: [],
+    redo: [],
+  });
+  const lastProjectRef = useRef(project);
+  const pendingHistoryBaseRef = useRef<Project | null>(null);
+  const historyTimerRef = useRef<number | null>(null);
+  const suppressHistoryRef = useRef(false);
+
+  const commitPendingHistory = () => {
+    const base = pendingHistoryBaseRef.current;
+    if (!base) return;
+    pendingHistoryBaseRef.current = null;
+    const history = historyRef.current;
+    history.undo = [...history.undo, base].slice(-10);
+    history.redo = [];
+    forceHistory((value) => value + 1);
+  };
+
+  const flushPendingHistory = () => {
+    if (historyTimerRef.current !== null) {
+      window.clearTimeout(historyTimerRef.current);
+      historyTimerRef.current = null;
+    }
+    commitPendingHistory();
+  };
+
+  const undo = () => {
+    flushPendingHistory();
+    const history = historyRef.current;
+    const previous = history.undo[history.undo.length - 1];
+    if (!previous) return;
+    history.undo = history.undo.slice(0, -1);
+    history.redo = [
+      ...history.redo,
+      structuredClone(projectRef.current),
+    ].slice(-10);
+    suppressHistoryRef.current = true;
+    pendingHistoryBaseRef.current = null;
+    const restored = structuredClone(previous);
+    lastProjectRef.current = restored;
+    applyProject(restored);
+    ensureSelection(restored);
+    forceHistory((value) => value + 1);
+  };
+
+  const redo = () => {
+    flushPendingHistory();
+    const history = historyRef.current;
+    const next = history.redo[history.redo.length - 1];
+    if (!next) return;
+    history.redo = history.redo.slice(0, -1);
+    history.undo = [
+      ...history.undo,
+      structuredClone(projectRef.current),
+    ].slice(-10);
+    suppressHistoryRef.current = true;
+    pendingHistoryBaseRef.current = null;
+    const restored = structuredClone(next);
+    lastProjectRef.current = restored;
+    applyProject(restored);
+    ensureSelection(restored);
+    forceHistory((value) => value + 1);
+  };
+
+  useEffect(() => {
+    if (project === lastProjectRef.current) return;
+    if (suppressHistoryRef.current) {
+      suppressHistoryRef.current = false;
+      lastProjectRef.current = project;
+      return;
+    }
+    const hadPending = pendingHistoryBaseRef.current !== null;
+    if (!hadPending) {
+      pendingHistoryBaseRef.current = lastProjectRef.current;
+    }
+    if (historyRef.current.redo.length > 0) {
+      historyRef.current.redo = [];
+      forceHistory((value) => value + 1);
+    }
+    lastProjectRef.current = project;
+    if (historyTimerRef.current !== null) {
+      window.clearTimeout(historyTimerRef.current);
+    }
+    historyTimerRef.current = window.setTimeout(() => {
+      historyTimerRef.current = null;
+      commitPendingHistory();
+    }, 450);
+    if (!hadPending) forceHistory((value) => value + 1);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project]);
+
+  useEffect(
+    () => () => {
+      if (historyTimerRef.current !== null) {
+        window.clearTimeout(historyTimerRef.current);
+      }
+    },
+    [],
+  );
+
+  const canUndo =
+    pendingHistoryBaseRef.current !== null ||
+    historyRef.current.undo.length > 0;
+  const canRedo =
+    pendingHistoryBaseRef.current === null &&
+    historyRef.current.redo.length > 0;
 
   const total = allSlides.length;
   const pageMap = useMemo(() => {
@@ -1241,107 +1450,330 @@ export function Editor({
     });
   };
 
-  const moveSlide = (slideId: string, targetSectionId: string, targetIndex: number) => {
-    const sourceSection = project.sections.find((section) =>
+  const moveSlide = (
+    slideId: string,
+    targetSectionId: string,
+    insertIndex: number,
+  ) => {
+    const current = projectRef.current;
+    const sourceSection = current.sections.find((section) =>
       section.slides.some((slide) => slide.id === slideId),
     );
     if (!sourceSection) return;
-    const sourceIndex = sourceSection.slides.findIndex((slide) => slide.id === slideId);
-    const slide = sourceSection.slides[sourceIndex];
+    const slide = sourceSection.slides.find((item) => item.id === slideId);
     if (!slide) return;
-    let insertAt = targetIndex;
-    if (sourceSection.id === targetSectionId && sourceIndex < targetIndex) insertAt -= 1;
-    const sections = project.sections.map((section) => {
+    const sections = current.sections.map((section) => {
       let slides = section.slides;
       if (section.id === sourceSection.id) {
         slides = slides.filter((item) => item.id !== slideId);
       }
       if (section.id === targetSectionId) {
-        const at = Math.max(0, Math.min(insertAt, slides.length));
+        const at = Math.max(0, Math.min(insertIndex, slides.length));
         slides = [...slides.slice(0, at), slide, ...slides.slice(at)];
       }
-      return { ...section, slides };
+      return slides === section.slides ? section : { ...section, slides };
     });
-    onChange({ ...project, sections });
+    applyProject({ ...current, sections });
     setSelectedId(slideId);
     setSelectedSectionId(targetSectionId);
   };
 
-  useEffect(() => {
-    if (!slideDrag?.id) return;
-    const onMove = (event: PointerEvent) => {
-      const drag = dragRef.current;
-      if (!drag || event.pointerId !== drag.pointerId) return;
-      const distance = Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY);
-      if (!drag.active && distance < 6) return;
-      event.preventDefault();
-      drag.active = true;
-      suppressSlideClick.current = true;
-      setSlideDrag({
-        id: drag.id,
-        title: drag.title,
-        x: event.clientX,
-        y: event.clientY,
-        active: true,
-      });
-      const target = document.elementFromPoint(event.clientX, event.clientY);
-      const drop = target?.closest<HTMLElement>("[data-slide-drop]");
-      if (drop?.dataset.sectionId) {
-        const kind = drop.dataset.slideDrop === "section" ? "section" : "slide";
-        const next = {
-          sectionId: drop.dataset.sectionId,
-          index:
-            kind === "section"
-              ? Number(drop.dataset.slideCount ?? "0")
-              : Number(drop.dataset.index ?? "0"),
-          kind,
-        } as const;
-        dropRef.current = next;
-        setSlideDrop(next);
-      } else {
-        dropRef.current = null;
-        setSlideDrop(null);
-      }
-      const rail = document.querySelector(".rail-sections");
+  const captureSlideFlip = () => {
+    const rail = railRef.current;
+    if (!rail) return;
+    const railRect = rail.getBoundingClientRect();
+    const map = new Map<string, number>();
+    for (const element of rail.querySelectorAll<HTMLElement>("[data-flip-key]")) {
+      element.getAnimations?.().forEach((animation) => animation.cancel());
+      if (element.offsetParent === null) continue;
+      const key = element.dataset.flipKey;
+      if (!key) continue;
+      map.set(
+        key,
+        element.getBoundingClientRect().top - railRect.top + rail.scrollTop,
+      );
+    }
+    flipRectsRef.current = map;
+  };
+
+  const computeSlideDrop = (
+    x: number,
+    y: number,
+  ): SlideDropTarget | null => {
+    const element = document.elementFromPoint(x, y) as HTMLElement | null;
+    const target = element?.closest<HTMLElement>("[data-slide-drop]");
+    if (!target) {
+      const rail = railRef.current;
       if (rail) {
         const rect = rail.getBoundingClientRect();
-        if (event.clientY < rect.top + 28) rail.scrollTop -= 8;
-        if (event.clientY > rect.bottom - 28) rail.scrollTop += 8;
-      }
-    };
-    const finish = (event: PointerEvent) => {
-      const drag = dragRef.current;
-      if (!drag || event.pointerId !== drag.pointerId) return;
-      if (drag.active) {
-        suppressSlideClick.current = true;
-        const drop = dropRef.current;
-        if (drop) {
-          let index = drop.index;
-          if (
-            drop.kind === "slide" &&
-            drop.sectionId === drag.sectionId &&
-            drag.index <= index
-          ) {
-            index += 1;
-          }
-          moveSlide(drag.id, drop.sectionId, index);
+        if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
+          return slideDropRef.current;
         }
       }
-      dragRef.current = null;
-      dropRef.current = null;
-      setSlideDrag(null);
-      setSlideDrop(null);
+      return null;
+    }
+    const sectionId = target.dataset.sectionId;
+    if (!sectionId) return null;
+    const kind = target.dataset.slideDrop;
+    if (kind === "placeholder") {
+      return {
+        sectionId,
+        renderIndex: Number(target.dataset.index ?? "0"),
+        kind: "placeholder",
+      };
+    }
+    if (kind === "section") {
+      return {
+        sectionId,
+        renderIndex: 0,
+        kind: "section",
+      };
+    }
+    if (kind === "slide") {
+      const index = Number(target.dataset.index ?? "0");
+      const rect = target.getBoundingClientRect();
+      const after = y > rect.top + rect.height / 2;
+      return {
+        sectionId,
+        renderIndex: index + (after ? 1 : 0),
+        kind: "slide",
+      };
+    }
+    return null;
+  };
+
+  const finishSlideDrag = () => {
+    const drag = slideDragRef.current;
+    if (slideRafRef.current !== null) {
+      cancelAnimationFrame(slideRafRef.current);
+      slideRafRef.current = null;
+    }
+    if (drag) {
+      const rail = railRef.current;
+      if (rail?.hasPointerCapture(drag.pointerId)) {
+        try {
+          rail.releasePointerCapture(drag.pointerId);
+        } catch {
+          // 指针已经释放时忽略。
+        }
+      }
+    }
+    slideDragRef.current = null;
+    slideDropRef.current = null;
+    setSlideDrag(null);
+    setSlideDrop(null);
+  };
+
+  const beginSlideDrag = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+    item: Slide,
+    section: Section,
+    index: number,
+  ) => {
+    if (event.button !== 0) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const title = plainText(item.title) || "未命名";
+    const page = pageMap.get(item.id) ?? 0;
+    const grabOffsetX = event.clientX - rect.left;
+    const grabOffsetY = event.clientY - rect.top;
+    try {
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+    } catch {
+      // 指针捕获不可用时仍用 window 监听。
+    }
+    slideDragRef.current = {
+      id: item.id,
+      title,
+      page,
+      sectionId: section.id,
+      index,
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      pointerX: event.clientX,
+      pointerY: event.clientY,
+      active: false,
+      needsHitTest: false,
+      grabOffsetX,
+      grabOffsetY,
+      width: rect.width,
     };
+    suppressSlideClickUntil.current = 0;
+    setSlideDrag({
+      id: item.id,
+      title,
+      page,
+      width: rect.width,
+      x: event.clientX,
+      y: event.clientY,
+      grabOffsetX,
+      grabOffsetY,
+      active: false,
+    });
+  };
+
+  useEffect(() => {
+    if (!slideDrag?.id) return;
+    let rafStarted = false;
+
+    const startLoop = () => {
+      if (rafStarted) return;
+      rafStarted = true;
+      const tick = () => {
+        slideRafRef.current = null;
+        const drag = slideDragRef.current;
+        if (!drag?.active) return;
+        const ghost = ghostRef.current;
+        if (ghost) {
+          ghost.style.transform = `translate3d(${
+            drag.pointerX - drag.grabOffsetX
+          }px, ${drag.pointerY - drag.grabOffsetY}px, 0)`;
+        }
+        const rail = railRef.current;
+        if (rail) {
+          const rect = rail.getBoundingClientRect();
+          const before = rail.scrollTop;
+          rail.scrollTop += slideAutoScrollVelocity(
+            drag.pointerY,
+            rect.top,
+            rect.bottom,
+          );
+          if (rail.scrollTop !== before) drag.needsHitTest = true;
+        }
+        if (drag.needsHitTest) {
+          drag.needsHitTest = false;
+          const next = computeSlideDrop(drag.pointerX, drag.pointerY);
+          if (next) {
+            if (!sameSlideDrop(next, slideDropRef.current)) {
+              captureSlideFlip();
+              slideDropRef.current = next;
+              setSlideDrop(next);
+            }
+          } else if (slideDropRef.current) {
+            slideDropRef.current = null;
+            setSlideDrop(null);
+          }
+        }
+        slideRafRef.current = requestAnimationFrame(tick);
+      };
+      slideRafRef.current = requestAnimationFrame(tick);
+    };
+
+    const onMove = (event: PointerEvent) => {
+      const drag = slideDragRef.current;
+      if (!drag || event.pointerId !== drag.pointerId) return;
+      drag.pointerX = event.clientX;
+      drag.pointerY = event.clientY;
+      drag.needsHitTest = true;
+      if (!drag.active) {
+        const distance = Math.hypot(
+          event.clientX - drag.startX,
+          event.clientY - drag.startY,
+        );
+        if (distance < 6) return;
+        drag.active = true;
+        suppressSlideClickUntil.current = performance.now() + 350;
+        captureSlideFlip();
+        const initial: SlideDropTarget = {
+          sectionId: drag.sectionId,
+          renderIndex: drag.index,
+          kind: "placeholder",
+        };
+        slideDropRef.current = initial;
+        setSlideDrop(initial);
+        setSlideDrag((previous) =>
+          previous
+            ? {
+                ...previous,
+                active: true,
+                x: drag.pointerX,
+                y: drag.pointerY,
+              }
+            : previous,
+        );
+        try {
+          railRef.current?.setPointerCapture?.(drag.pointerId);
+        } catch {
+          // 指针捕获不可用时仍用 window 监听。
+        }
+        startLoop();
+      }
+      event.preventDefault();
+    };
+
+    const onUp = (event: PointerEvent) => {
+      const drag = slideDragRef.current;
+      if (!drag || event.pointerId !== drag.pointerId) return;
+      if (drag.active) {
+        suppressSlideClickUntil.current = performance.now() + 350;
+        const drop = computeSlideDrop(drag.pointerX, drag.pointerY);
+        if (drop) {
+          const insertIndex = slideInsertionIndex(
+            drop,
+            drag.sectionId,
+            drag.index,
+          );
+          const noop =
+            drop.sectionId === drag.sectionId && insertIndex === drag.index;
+          if (!noop) {
+            captureSlideFlip();
+            moveSlide(drag.id, drop.sectionId, insertIndex);
+          }
+        }
+      }
+      finishSlideDrag();
+    };
+
+    const onCancel = (event: PointerEvent) => {
+      const drag = slideDragRef.current;
+      if (!drag || event.pointerId !== drag.pointerId) return;
+      finishSlideDrag();
+    };
+
     window.addEventListener("pointermove", onMove, { passive: false });
-    window.addEventListener("pointerup", finish);
-    window.addEventListener("pointercancel", finish);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
     return () => {
       window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", finish);
-      window.removeEventListener("pointercancel", finish);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      if (slideRafRef.current !== null) {
+        cancelAnimationFrame(slideRafRef.current);
+        slideRafRef.current = null;
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [slideDrag?.id]);
+
+  useLayoutEffect(() => {
+    const previous = flipRectsRef.current;
+    if (!previous) return;
+    flipRectsRef.current = null;
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    const rail = railRef.current;
+    if (!rail) return;
+    const railRect = rail.getBoundingClientRect();
+    for (const element of rail.querySelectorAll<HTMLElement>("[data-flip-key]")) {
+      const key = element.dataset.flipKey;
+      if (!key) continue;
+      const oldTop = previous.get(key);
+      if (oldTop === undefined || element.offsetParent === null) continue;
+      const newTop =
+        element.getBoundingClientRect().top - railRect.top + rail.scrollTop;
+      const delta = oldTop - newTop;
+      if (Math.abs(delta) < 0.5) continue;
+      element.animate(
+        [
+          { transform: `translateY(${delta}px)` },
+          { transform: "translateY(0)" },
+        ],
+        {
+          duration: 220,
+          easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+        },
+      );
+    }
+  }, [slideDrag?.active, slideDrop, project.sections]);
 
   const changeSlideLayout = (layout: SlideLayout) => {
     if (!selectedSlide) return;
@@ -1949,6 +2381,110 @@ export function Editor({
     }
   };
 
+  const exportMarkdown = async () => {
+    onToast("正在生成 Markdown");
+    try {
+      const bundle = await buildMarkdownBundle(project, projectPath);
+      const path = await saveExport(
+        bundle.fileName,
+        bundle.mode === "zip" ? "Zip" : "Markdown",
+        bundle.mode === "zip" ? "zip" : "md",
+        bundle.base64,
+      );
+      if (path) {
+        onToast(
+          bundle.mode === "zip"
+            ? "已导出到 下载/厦与珈导出，解压后导入 deck.md"
+            : "已导出到 下载/厦与珈导出",
+        );
+      }
+    } catch (error) {
+      onToast(error instanceof Error ? error.message : "Markdown 导出失败");
+    }
+  };
+
+  const exportMarkdownSpec = async () => {
+    try {
+      const bundle = buildMarkdownSpecExport();
+      const path = await saveExport(bundle.fileName, "Markdown", "md", bundle.base64);
+      if (path) onToast("已导出到 下载/厦与珈导出");
+    } catch (error) {
+      onToast(error instanceof Error ? error.message : "Markdown 规范导出失败");
+    }
+  };
+
+  const importMarkdownIntoProject = async () => {
+    if (!isDesktop) {
+      onToast("导入 Markdown 仅在桌面应用中可用");
+      return;
+    }
+    try {
+      const picked = await pickMarkdownFile("导入 Markdown 到当前项目");
+      if (!picked) return;
+      const deck = parseDeckMarkdown(picked.text);
+      const built = buildProjectFromDeck(deck);
+      const importedSections = built.project.sections;
+      if (importedSections.length === 0) {
+        throw new Error("Markdown 里没有章节");
+      }
+      const current = projectRef.current;
+      const merged = parseProject({
+        ...current,
+        sections: [...current.sections, ...importedSections],
+      });
+      if (built.assets.length > 0) {
+        await importMarkdownAssets(projectPath, picked.path, built.assets);
+      }
+      applyProject(merged);
+      const firstSection = importedSections[0];
+      setSelectedSectionId(firstSection.id);
+      setSelectedId(firstSection.slides[0]?.id ?? selectedId);
+      const slideCount = importedSections.reduce(
+        (sum, section) => sum + section.slides.length,
+        0,
+      );
+      onToast(`已追加 ${importedSections.length} 个章节 / ${slideCount} 页`);
+    } catch (error) {
+      onToast(
+        error instanceof MarkdownImportError
+          ? error.message
+          : error instanceof Error
+            ? error.message
+            : "导入 Markdown 失败",
+      );
+    }
+  };
+
+  const duplicateSlide = (slideId: string) => {
+    const current = projectRef.current;
+    const section = current.sections.find((item) =>
+      item.slides.some((slide) => slide.id === slideId),
+    );
+    if (!section) return;
+    const index = section.slides.findIndex((slide) => slide.id === slideId);
+    const original = section.slides[index];
+    if (!original) return;
+    const copy = cloneSlide(original);
+    applyProject({
+      ...current,
+      sections: current.sections.map((item) =>
+        item.id === section.id
+          ? {
+              ...item,
+              slides: [
+                ...item.slides.slice(0, index + 1),
+                copy,
+                ...item.slides.slice(index + 1),
+              ],
+            }
+          : item,
+      ),
+    });
+    setSelectedSectionId(section.id);
+    setSelectedId(copy.id);
+    onToast("已复制到下一页");
+  };
+
   const order = ["cover", "toc", ...allSlides.map((item) => item.id), "ending"];
   const currentIndex = Math.max(0, order.indexOf(selectedId));
   const goTo = (id: string) => {
@@ -2520,6 +3056,26 @@ export function Editor({
         <button className="icon-btn" onClick={onBack} aria-label="返回项目">
           <Icon name="back" />
         </button>
+        <div className="history-actions">
+          <button
+            className="icon-btn"
+            onClick={undo}
+            disabled={!canUndo}
+            title="撤回"
+            aria-label="撤回"
+          >
+            <Icon name="undo" />
+          </button>
+          <button
+            className="icon-btn"
+            onClick={redo}
+            disabled={!canRedo}
+            title="前进"
+            aria-label="前进"
+          >
+            <Icon name="redo" />
+          </button>
+        </div>
         <span className="brand-mark small" aria-hidden="true">
           <i />
           <i />
@@ -2575,17 +3131,63 @@ export function Editor({
             <i />
             已同步
           </span>
+          <div className="import-wrap">
+            <button
+              className="btn ghost import-btn"
+              onClick={() => {
+                setImportOpen((value) => !value);
+                setExportOpen(false);
+              }}
+            >
+              <Icon name="upload" />
+              导入
+            </button>
+            {importOpen && (
+              <>
+                <div
+                  className="menu-backdrop topbar-backdrop"
+                  onClick={() => setImportOpen(false)}
+                />
+                <div className="export-menu">
+                  <button
+                    onClick={() => {
+                      setImportOpen(false);
+                      void importMarkdownIntoProject();
+                    }}
+                  >
+                    <Icon name="document" />
+                    导入 Markdown 到项目
+                  </button>
+                  <button
+                    onClick={() => {
+                      setImportOpen(false);
+                      void importYaml();
+                    }}
+                  >
+                    <Icon name="document" />
+                    导入内容 YAML
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
           <div className="export-wrap">
             <button
               className="btn ghost export-btn"
-              onClick={() => setExportOpen((value) => !value)}
+              onClick={() => {
+                setExportOpen((value) => !value);
+                setImportOpen(false);
+              }}
             >
               <Icon name="download" />
               导出
             </button>
             {exportOpen && (
               <>
-                <div className="menu-backdrop" onClick={() => setExportOpen(false)} />
+                <div
+                  className="menu-backdrop topbar-backdrop"
+                  onClick={() => setExportOpen(false)}
+                />
                 <div className="export-menu">
                   <button
                     onClick={() => {
@@ -2636,11 +3238,20 @@ export function Editor({
                   <button
                     onClick={() => {
                       setExportOpen(false);
-                      void importYaml();
+                      void exportMarkdown();
                     }}
                   >
                     <Icon name="document" />
-                    导入内容 YAML
+                    导出 Markdown
+                  </button>
+                  <button
+                    onClick={() => {
+                      setExportOpen(false);
+                      void exportMarkdownSpec();
+                    }}
+                  >
+                    <Icon name="file" />
+                    导出 AI 规范
                   </button>
                 </div>
               </>
@@ -2719,7 +3330,10 @@ export function Editor({
             <span className="slide-row-page">目录</span>
           </button>
 
-          <div className="rail-sections">
+          <div
+            className={`rail-sections ${slideDrag?.active ? "slide-dragging" : ""}`}
+            ref={railRef}
+          >
             {project.sections.map((section) => (
               <div
                 className={`rail-section ${selectedSectionId === section.id ? "selected" : ""}`}
@@ -2727,14 +3341,16 @@ export function Editor({
               >
                 <div
                   className={`rail-section-title ${
+                    slideDrag?.active &&
                     slideDrop?.sectionId === section.id &&
-                    slideDrop.index === section.slides.length
+                    slideDrop.renderIndex === 0
                       ? "drop-target"
                       : ""
                   }`}
                   data-slide-drop="section"
                   data-section-id={section.id}
                   data-slide-count={section.slides.length}
+                  data-flip-key={`section-${section.id}`}
                 >
                   <button
                     className="rail-section-name"
@@ -2754,57 +3370,60 @@ export function Editor({
                   </button>
                 </div>
                 {section.slides.map((item, index) => (
-                  <button
-                    key={item.id}
-                    className={`slide-row ${selectedId === item.id ? "active" : ""} ${
-                      slideDrag?.id === item.id && slideDrag.active ? "dragging" : ""
-                    } ${
-                      slideDrop?.sectionId === section.id && slideDrop.index === index
-                        ? "drop-target"
-                        : ""
-                    }`}
-                    data-slide-drop="slide"
-                    data-section-id={section.id}
-                    data-index={index}
-                    onPointerDown={(event) => {
-                      if (event.button !== 0) return;
-                      event.currentTarget.setPointerCapture?.(event.pointerId);
-                      const title = plainText(item.title) || "未命名";
-                      dragRef.current = {
-                        id: item.id,
-                        title,
-                        sectionId: section.id,
-                        index,
-                        pointerId: event.pointerId,
-                        startX: event.clientX,
-                        startY: event.clientY,
-                        active: false,
-                      };
-                      suppressSlideClick.current = false;
-                      setSlideDrag({
-                        id: item.id,
-                        title,
-                        x: event.clientX,
-                        y: event.clientY,
-                        active: false,
-                      });
-                    }}
-                    onClick={() => {
-                      if (suppressSlideClick.current) {
-                        suppressSlideClick.current = false;
-                        return;
+                  <Fragment key={item.id}>
+                    {slideDrag?.active &&
+                      slideDrop?.sectionId === section.id &&
+                      slideDrop.renderIndex === index && (
+                        <div
+                          className="slide-drop-placeholder"
+                          data-slide-drop="placeholder"
+                          data-section-id={section.id}
+                          data-index={index}
+                          aria-hidden="true"
+                        />
+                      )}
+                    <button
+                      className={`slide-row ${
+                        selectedId === item.id ? "active" : ""
+                      } ${
+                        slideDrag?.active && slideDrag.id === item.id
+                          ? "dragging"
+                          : ""
+                      }`}
+                      data-slide-drop="slide"
+                      data-section-id={section.id}
+                      data-index={index}
+                      data-flip-key={item.id}
+                      onPointerDown={(event) =>
+                        beginSlideDrag(event, item, section, index)
                       }
-                      selectSlide(item.id, section.id);
-                    }}
-                    title="拖动可调整顺序"
-                  >
-                    <span className="slide-type content" />
-                    <span className="slide-row-label">
-                      {plainText(item.title) || "未命名"}
-                    </span>
-                    <span className="slide-row-page">{pageMap.get(item.id)}</span>
-                  </button>
+                      onClick={() => {
+                        if (performance.now() < suppressSlideClickUntil.current) {
+                          return;
+                        }
+                        selectSlide(item.id, section.id);
+                      }}
+                      title="拖动可调整顺序"
+                    >
+                      <span className="slide-type content" />
+                      <span className="slide-row-label">
+                        {plainText(item.title) || "未命名"}
+                      </span>
+                      <span className="slide-row-page">{pageMap.get(item.id)}</span>
+                    </button>
+                  </Fragment>
                 ))}
+                {slideDrag?.active &&
+                  slideDrop?.sectionId === section.id &&
+                  slideDrop.renderIndex === section.slides.length && (
+                    <div
+                      className="slide-drop-placeholder"
+                      data-slide-drop="placeholder"
+                      data-section-id={section.id}
+                      data-index={section.slides.length}
+                      aria-hidden="true"
+                    />
+                  )}
               </div>
             ))}
           </div>
@@ -3006,14 +3625,24 @@ export function Editor({
                 <span className="page-meta">
                   第 {currentPage} 页 / 共 {total} 页
                 </span>
-                <button
-                  className="icon-btn more"
-                  onClick={() => deleteSlide(selectedSlide.id)}
-                  title="删除此页"
-                  aria-label="删除此页"
-                >
-                  <Icon name="trash" />
-                </button>
+                <div className="form-head-actions">
+                  <button
+                    className="icon-btn"
+                    onClick={() => duplicateSlide(selectedSlide.id)}
+                    title="复制此页"
+                    aria-label="复制此页"
+                  >
+                    <Icon name="copy" />
+                  </button>
+                  <button
+                    className="icon-btn"
+                    onClick={() => deleteSlide(selectedSlide.id)}
+                    title="删除此页"
+                    aria-label="删除此页"
+                  >
+                    <Icon name="trash" />
+                  </button>
+                </div>
               </div>
 
               <div className="field">
@@ -3286,14 +3915,21 @@ export function Editor({
       {slideDrag?.active &&
         createPortal(
           <div
+            ref={ghostRef}
             className="slide-drag-ghost"
             style={{
               ...themeVars(project.theme),
-              left: slideDrag.x + 14,
-              top: slideDrag.y + 14,
+              width: slideDrag.width,
+              transform: `translate3d(${
+                slideDrag.x - slideDrag.grabOffsetX
+              }px, ${slideDrag.y - slideDrag.grabOffsetY}px, 0)`,
             }}
           >
-            {slideDrag.title}
+            <div className="slide-drag-ghost-inner">
+              <span className="slide-type content" />
+              <span className="slide-row-label">{slideDrag.title}</span>
+              <span className="slide-row-page">{slideDrag.page}</span>
+            </div>
           </div>,
           document.body,
         )}

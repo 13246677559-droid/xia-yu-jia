@@ -30,6 +30,15 @@ function withCentered<T extends Block>(block: T, centered: boolean | undefined):
   return block;
 }
 
+function withOffsets<T extends Block>(
+  block: T,
+  spec: { offsetX?: number; offsetY?: number },
+): T {
+  if (spec.offsetX !== undefined) block.offsetX = spec.offsetX;
+  if (spec.offsetY !== undefined) block.offsetY = spec.offsetY;
+  return block;
+}
+
 export function buildProjectFromDeck(deck: MdDeck): BuiltImport {
   const assets: ImportAssetRef[] = [];
   const cover = makeCover(
@@ -56,14 +65,17 @@ export function buildProjectFromDeck(deck: MdDeck): BuiltImport {
           }
           if (spec.kind === "bullets") {
             const items = spec.items.map((item) => {
-              const bullet = makeBulletItem(
-                item.text,
-                item.notes.map((note) => note.text),
+              const text = item.lines.map((line) => line.text).join("\n");
+              const notes = item.notes.map((note) =>
+                note.lines.map((line) => line.text).join("\n"),
               );
-              bullet.aligns = [item.center ? "center" : "left"];
-              bullet.noteAligns = item.notes.map((note) => [
-                note.center ? "center" : "left",
-              ]);
+              const bullet = makeBulletItem(text, notes);
+              bullet.aligns = item.lines.map((line) =>
+                line.center ? "center" : "left",
+              );
+              bullet.noteAligns = item.notes.map((note) =>
+                note.lines.map((line) => (line.center ? "center" : "left")),
+              );
               return bullet;
             });
             const block: BulletsBlock = {
@@ -73,7 +85,9 @@ export function buildProjectFromDeck(deck: MdDeck): BuiltImport {
               ...(spec.title ? { title: spec.title } : {}),
               items,
             };
-            blocks.push(withCentered(block, spec.centered));
+            blocks.push(
+              withOffsets(withCentered(block, spec.centered), spec),
+            );
             continue;
           }
           if (spec.kind === "figure") {
@@ -81,46 +95,52 @@ export function buildProjectFromDeck(deck: MdDeck): BuiltImport {
             const extension = spec.src.split(".").pop()?.toLowerCase() ?? "png";
             block.src = `fig-${block.id}.${extension}`;
             block.scale = spec.scale;
+            block.offsetX = spec.offsetX ?? 0;
+            block.offsetY = spec.offsetY ?? 0;
             assets.push({ source: spec.src, targetName: block.src });
             blocks.push(withCentered(block, spec.centered));
             continue;
           }
           if (spec.kind === "table") {
-            blocks.push(
-              withCentered(
-                makeTableBlock({
-                pane: spec.pane,
-                caption: spec.caption,
-                header: spec.header,
-                rows: spec.rows,
-                aligns: spec.aligns,
-                placement: spec.placement,
-                firstColumnHeader: spec.firstColumnHeader,
-                  scale: spec.scale,
-                }),
-                spec.centered,
-              ),
-            );
+            const block = makeTableBlock({
+              pane: spec.pane,
+              caption: spec.caption,
+              header: spec.header,
+              rows: spec.rows,
+              aligns: spec.aligns,
+              placement: spec.placement,
+              firstColumnHeader: spec.firstColumnHeader,
+              scale: spec.scale,
+            });
+            block.offsetX = spec.offsetX ?? 0;
+            block.offsetY = spec.offsetY ?? 0;
+            blocks.push(withCentered(block, spec.centered));
             continue;
           }
           if (spec.kind === "code") {
             blocks.push(
-              withCentered(
-                makeCodeBlock(spec.title ?? "", spec.code, spec.pane),
-                spec.centered,
+              withOffsets(
+                withCentered(
+                  makeCodeBlock(spec.title ?? "", spec.code, spec.pane),
+                  spec.centered,
+                ),
+                spec,
               ),
             );
             continue;
           }
           if (spec.kind === "references") {
             blocks.push(
-              withCentered(
-                makeReferencesBlock(
-                  spec.items,
-                  spec.pane,
-                  spec.title ?? "参考文献",
+              withOffsets(
+                withCentered(
+                  makeReferencesBlock(
+                    spec.items,
+                    spec.pane,
+                    spec.title ?? "参考文献",
+                  ),
+                  spec.centered,
                 ),
-                spec.centered,
+                spec,
               ),
             );
             continue;
@@ -128,7 +148,9 @@ export function buildProjectFromDeck(deck: MdDeck): BuiltImport {
           const block = makeTextBlock(spec.kind, spec.body, spec.pane);
           if (spec.label) block.label = spec.label;
           if (spec.align) block.align = spec.align;
-          blocks.push(withCentered(block, spec.centered));
+          blocks.push(
+            withOffsets(withCentered(block, spec.centered), spec),
+          );
         }
         const built = makeSlide(slide.title, blocks, slide.layout);
         if (footnotes.length > 0) built.footnotes = footnotes;

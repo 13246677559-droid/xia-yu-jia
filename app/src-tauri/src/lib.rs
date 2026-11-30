@@ -520,6 +520,110 @@ fn import_project_into_root(
     }
 }
 
+fn import_assets_into_project(
+    project: &Path,
+    base: &Path,
+    assets: &[ImportAsset],
+) -> Result<(), String> {
+    if assets.is_empty() {
+        return Ok(());
+    }
+    let assets_dir = project.join("assets");
+    fs::create_dir_all(&assets_dir).map_err(|error| format!("创建资源目录失败：{error}"))?;
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| format!("创建导入目录失败：{error}"))?
+        .as_nanos();
+    let staging = assets_dir.join(format!(".import-{}-{}", std::process::id(), stamp));
+    let mut planned: Vec<(PathBuf, String)> = Vec::new();
+    let mut targets = HashSet::new();
+
+    let result = (|| -> Result<(), String> {
+        fs::create_dir_all(&staging).map_err(|error| format!("创建导入目录失败：{error}"))?;
+        for asset in assets {
+            let relative = Path::new(&asset.source);
+            if relative.is_absolute() {
+                return Err("图片路径必须是相对路径".into());
+            }
+            let source = fs::canonicalize(base.join(relative))
+                .map_err(|error| format!("读取图片 {} 失败：{error}", asset.source))?;
+            if !source.starts_with(base) || !source.is_file() {
+                return Err(format!("图片 {} 不在 Markdown 所在目录内", asset.source));
+            }
+            let extension = source
+                .extension()
+                .and_then(|value| value.to_str())
+                .unwrap_or("")
+                .to_lowercase();
+            if !["png", "jpg", "jpeg"].contains(&extension.as_str()) {
+                return Err(format!("图片 {} 的格式不受支持", asset.source));
+            }
+            let metadata =
+                fs::metadata(&source).map_err(|error| format!("读取图片失败：{error}"))?;
+            if metadata.len() > 20_000_000 {
+                return Err(format!("图片 {} 超过 20MB", asset.source));
+            }
+            let target = Path::new(&asset.target_name);
+            let target_name = target
+                .file_name()
+                .and_then(|value| value.to_str())
+                .ok_or_else(|| "图片目标文件名无效".to_string())?;
+            if target_name != asset.target_name || !asset.target_name.starts_with("fig-") {
+                return Err("图片目标文件名必须写成 fig-<blockId>.<ext>".into());
+            }
+            let target_extension = target
+                .extension()
+                .and_then(|value| value.to_str())
+                .unwrap_or("")
+                .to_lowercase();
+            if target_extension != extension {
+                return Err("图片目标扩展名必须与源文件一致".into());
+            }
+            if !targets.insert(asset.target_name.clone()) {
+                return Err("图片目标文件名重复".into());
+            }
+            if assets_dir.join(target_name).exists() {
+                return Err(format!("图片目标 {} 已经存在", target_name));
+            }
+            let staged = staging.join(target_name);
+            fs::copy(&source, &staged).map_err(|error| format!("复制图片失败：{error}"))?;
+            planned.push((staged, target_name.to_string()));
+        }
+        for (staged, target_name) in &planned {
+            fs::rename(staged, assets_dir.join(target_name))
+                .map_err(|error| format!("写入图片 {} 失败：{error}", target_name))?;
+        }
+        Ok(())
+    })();
+
+    let _ = fs::remove_dir_all(&staging);
+    if result.is_err() {
+        for (_, target_name) in &planned {
+            let _ = fs::remove_file(assets_dir.join(target_name));
+        }
+    }
+    result
+}
+
+#[tauri::command]
+async fn import_markdown_assets(
+    project_path: String,
+    markdown_path: String,
+    assets: Vec<ImportAsset>,
+) -> Result<(), String> {
+    let project = fs::canonicalize(&project_path)
+        .map_err(|error| format!("读取项目目录失败：{error}"))?;
+    if !project.join("project.json").is_file() {
+        return Err("项目目录里没有 project.json".into());
+    }
+    let markdown = fs::canonicalize(&markdown_path)
+        .map_err(|error| format!("读取 Markdown 失败：{error}"))?;
+    let base = markdown
+        .parent()
+        .ok_or_else(|| "Markdown 文件没有所在目录".to_string())?;
+    import_assets_into_project(&project, base, &assets)
+}
+
 #[tauri::command]
 async fn create_project_from_import(
     name: String,
@@ -803,6 +907,7 @@ pub fn run() {
             load_project,
             create_project,
             create_project_from_import,
+            import_markdown_assets,
             duplicate_project,
             save_project,
             delete_project,
@@ -866,6 +971,65 @@ mod import_tests {
         assert!(path.join("project.json").is_file());
         assert!(path.join("assets/fig-block-1.png").is_file());
         assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+
+        let _ = fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    fn appends_assets_into_existing_project_and_rolls_back() {
+        let parent = temp_path("append-assets");
+        let project = parent.join("project");
+        let base = parent.join("base");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("project.json"), "{}").unwrap();
+        fs::create_dir_all(base.join("images")).unwrap();
+        fs::write(base.join("images/a.png"), b"image-a").unwrap();
+        fs::write(base.join("images/b.jpg"), b"image-b").unwrap();
+        let canonical_base = fs::canonicalize(&base).unwrap();
+
+        let assets = vec![
+            ImportAsset {
+                source: "images/a.png".into(),
+                target_name: "fig-block-1.png".into(),
+            },
+            ImportAsset {
+                source: "images/b.jpg".into(),
+                target_name: "fig-block-2.jpg".into(),
+            },
+        ];
+        import_assets_into_project(&project, &canonical_base, &assets).unwrap();
+        assert_eq!(
+            fs::read(project.join("assets/fig-block-1.png")).unwrap(),
+            b"image-a"
+        );
+        assert_eq!(
+            fs::read(project.join("assets/fig-block-2.jpg")).unwrap(),
+            b"image-b"
+        );
+        let staging_leftovers = fs::read_dir(project.join("assets"))
+            .unwrap()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".import-")
+            })
+            .count();
+        assert_eq!(staging_leftovers, 0);
+
+        let error = import_assets_into_project(&project, &canonical_base, &assets).unwrap_err();
+        assert!(error.contains("已经存在"));
+
+        let outside = parent.join("outside.png");
+        fs::write(&outside, b"outside").unwrap();
+        let bad = vec![ImportAsset {
+            source: "../outside.png".into(),
+            target_name: "fig-block-3.png".into(),
+        }];
+        let error = import_assets_into_project(&project, &canonical_base, &bad).unwrap_err();
+        assert!(error.contains("不在 Markdown 所在目录内"));
+        assert!(!project.join("assets/fig-block-3.png").exists());
 
         let _ = fs::remove_dir_all(&parent);
     }

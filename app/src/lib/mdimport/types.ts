@@ -46,16 +46,26 @@ export interface MdCover {
   fields: MdCoverField[];
 }
 
-export interface MdBulletItem {
+export interface MdBulletLine {
   text: string;
   center: boolean;
-  notes: Array<{ text: string; center: boolean }>;
+}
+
+export interface MdBulletNote {
+  lines: MdBulletLine[];
+}
+
+export interface MdBulletItem {
+  lines: MdBulletLine[];
+  notes: MdBulletNote[];
 }
 
 export interface MdTextBlock {
   kind: TextBlockKind;
   pane: number;
   centered?: boolean;
+  offsetX?: number;
+  offsetY?: number;
   label?: string;
   align?: "left" | "center";
   body: string;
@@ -66,6 +76,8 @@ export interface MdBulletsBlock {
   kind: "bullets";
   pane: number;
   centered?: boolean;
+  offsetX?: number;
+  offsetY?: number;
   title?: string;
   items: MdBulletItem[];
   line: number;
@@ -75,6 +87,8 @@ export interface MdFigureBlock {
   kind: "figure";
   pane: number;
   centered?: boolean;
+  offsetX?: number;
+  offsetY?: number;
   src: string;
   caption: string;
   scale: number;
@@ -85,6 +99,8 @@ export interface MdCodeBlock {
   kind: "code";
   pane: number;
   centered?: boolean;
+  offsetX?: number;
+  offsetY?: number;
   title?: string;
   code: string;
   line: number;
@@ -94,6 +110,8 @@ export interface MdReferencesBlock {
   kind: "references";
   pane: number;
   centered?: boolean;
+  offsetX?: number;
+  offsetY?: number;
   title?: string;
   items: string[];
   line: number;
@@ -109,6 +127,8 @@ export interface MdTableBlock {
   kind: "table";
   pane: number;
   centered?: boolean;
+  offsetX?: number;
+  offsetY?: number;
   caption: string;
   header: string[];
   rows: string[][];

@@ -4,19 +4,13 @@ import type { Project } from "../types";
 import markdownSpecDoc from "../../../docs/结构化幻灯片Markdown规范.md?raw";
 import { PALETTES } from "./palettes";
 import { collectDeckFiles } from "./compile";
+import { base64FromText } from "./base64";
+import { safeName } from "./filename";
 
 const paletteLines = PALETTES.map(
   (palette) =>
     `- ${palette.name}（${palette.id}）：主色 ${palette.primary}，点缀色 ${palette.accent}，强调文字 ${palette.accentText}。`,
 ).join("\n");
-
-function safeName(name: string): string {
-  return name
-    .trim()
-    .replace(/[\\/:*?"<>|]/g, "-")
-    .replace(/\s+/g, " ")
-    .slice(0, 60) || "厦与珈";
-}
 
 async function sha256(text: string): Promise<string> {
   const bytes = new TextEncoder().encode(text);
@@ -67,7 +61,7 @@ AI 输出完整的 \`main.tex\`。固定前导区不能改动，正文只能改 
 
 ### 结构化 Markdown 模式
 
-\`07-结构化Markdown规范.md\` 是另一种输入方式。让 AI 先读这份规范，再读知识文本，输出一份结构化 Markdown。回到厦与珈首页，点击“从 Markdown 新建”，应用会在本地校验、导入图片并新建项目。这个模式不联网。
+\`07-结构化Markdown规范.md\` 是另一种输入方式。让 AI 先读这份规范，再读知识文本，输出一份结构化 Markdown。回到厦与珈首页，点击“从 Markdown 新建”，应用会在本地校验、导入图片并新建项目。这个模式不联网。编辑已有文件时，内容块的 \`offsetX\` 与 \`offsetY\` 原样保留，多行要点按规范写成续行。
 
 ## 交付要求
 
@@ -265,6 +259,13 @@ const checklistDoc = `# 校验清单
 export interface ExportBundle {
   base64: string;
   fileName: string;
+}
+
+export function buildMarkdownSpecExport(): ExportBundle {
+  return {
+    base64: base64FromText(markdownSpecDoc),
+    fileName: "结构化幻灯片Markdown规范.md",
+  };
 }
 
 export async function buildLatexZip(

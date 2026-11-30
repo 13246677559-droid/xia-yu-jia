@@ -201,6 +201,18 @@ export function createProject(name: string, theme: ThemeId): Project {
 }
 
 
+export function cloneSlide(slide: Slide): Slide {
+  const copy = structuredClone(slide);
+  copy.id = uid("slide");
+  for (const block of copy.blocks) {
+    block.id = uid("block");
+    if (block.kind === "bullets") {
+      for (const item of block.items) item.id = uid("bullet");
+    }
+  }
+  return copy;
+}
+
 export function cloneProject(project: Project): Project {
   const clone = structuredClone(project);
   clone.id = uid("proj");

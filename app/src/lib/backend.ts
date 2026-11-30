@@ -132,12 +132,27 @@ export interface PickedMarkdown {
   text: string;
 }
 
-export async function pickMarkdownFile(): Promise<PickedMarkdown | null> {
+export async function importMarkdownAssets(
+  projectPath: string,
+  markdownPath: string,
+  assets: ImportAssetRef[],
+): Promise<void> {
+  if (!isDesktop) throw new Error("导入 Markdown 仅在桌面应用中可用");
+  return invoke<void>("import_markdown_assets", {
+    projectPath,
+    markdownPath,
+    assets,
+  });
+}
+
+export async function pickMarkdownFile(
+  title = "从结构化 Markdown 新建项目",
+): Promise<PickedMarkdown | null> {
   if (!isDesktop) throw new Error("从 Markdown 新建项目仅在桌面应用中可用");
   const picked = await open({
     directory: false,
     multiple: false,
-    title: "从结构化 Markdown 新建项目",
+    title,
     filters: [{ name: "Markdown", extensions: ["md", "markdown"] }],
   });
   if (typeof picked !== "string") return null;
