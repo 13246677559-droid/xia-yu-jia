@@ -421,7 +421,7 @@ export function generateDeck(project: Project): GeneratedDeck {
   const presenter =
     project.cover.fields.find((field) => field.role === "presenter") ?? undefined;
 
-  lines.push("\\documentclass[aspectratio=169,10pt]{ctexbeamer}");
+  lines.push("\\documentclass[aspectratio=169,10pt,fontset=none]{ctexbeamer}");
   lines.push(`\\usetheme[${project.theme}]{XYJ}`);
   lines.push("");
   lines.push(`\\xyjnavcount{${project.sections.length}}`);

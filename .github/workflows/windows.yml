@@ -44,7 +44,7 @@ jobs:
           Copy-Item latex/*.sty $work -Force
           Copy-Item latex/assets/whu-logo-white.png "$work/assets" -Force
           $tex = @'
-          \documentclass[aspectratio=169,10pt]{ctexbeamer}
+          \documentclass[aspectratio=169,10pt,fontset=none]{ctexbeamer}
           \usetheme[whu]{XYJ}
           \xyjnavcount{1}
           \xyjnavsection{1}{Windows}{0}
