@@ -1,0 +1,77 @@
+name: Build Windows installer
+
+on:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Download Tectonic for Windows
+        shell: pwsh
+        run: |
+          $version = "0.16.9"
+          $url = "https://github.com/tectonic-typesetting/tectonic/releases/download/tectonic%40$version/tectonic-$version-x86_64-pc-windows-msvc.zip"
+          Invoke-WebRequest -Uri $url -OutFile tectonic.zip
+          Expand-Archive -Path tectonic.zip -DestinationPath tectonic -Force
+          New-Item -ItemType Directory -Force -Path app/src-tauri/binaries | Out-Null
+          Copy-Item tectonic/tectonic.exe app/src-tauri/binaries/tectonic-x86_64-pc-windows-msvc.exe -Force
+
+      - name: Install dependencies
+        working-directory: app
+        run: npm ci
+
+      - name: Run Rust tests
+        working-directory: app/src-tauri
+        run: cargo test
+
+      - name: Compile a sample deck with the bundled Tectonic
+        shell: pwsh
+        run: |
+          $work = Join-Path $env:TEMP "xyj-windows-smoke"
+          New-Item -ItemType Directory -Force -Path "$work/assets" | Out-Null
+          New-Item -ItemType Directory -Force -Path "$work/out" | Out-Null
+          Copy-Item latex/*.sty $work -Force
+          Copy-Item latex/assets/whu-logo-white.png "$work/assets" -Force
+          $tex = @'
+          \documentclass[aspectratio=169,10pt]{ctexbeamer}
+          \usetheme[whu]{XYJ}
+          \xyjnavcount{1}
+          \xyjnavsection{1}{Windows}{0}
+          \xyjnavdots{true}
+          \xyjpresenter{}
+          \xyjcourse{Windows}
+          \xyjtotalpages{1}
+          \begin{document}
+          \begin{frame}{Windows 编译测试}
+          \begin{itemize}
+          \item 正常圆点
+          \item[] 隐藏圆点 {\xyjinlinesize{115}{放大文字}}
+          \end{itemize}
+          \end{frame}
+          \end{document}
+          '@
+          Set-Content -Path "$work/main.tex" -Value $tex -Encoding UTF8
+          & "app/src-tauri/binaries/tectonic-x86_64-pc-windows-msvc.exe" --bundle "app/src-tauri/resources/tectonic-bundle" --only-cached --reruns 0 --outdir "$work/out" "$work/main.tex"
+          if (!(Test-Path "$work/out/main.pdf")) { throw "Tectonic did not produce a PDF" }
+
+      - name: Build NSIS installer
+        working-directory: app
+        run: npx tauri build --bundles nsis
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: xia-yu-jia-windows-x64
+          path: app/src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error

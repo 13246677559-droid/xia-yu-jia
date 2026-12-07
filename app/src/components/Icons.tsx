@@ -24,6 +24,7 @@ export type IconName =
   | "package"
   | "edit"
   | "center"
+  | "grid"
   | "grip";
 
 const paths: Record<IconName, ReactElement> = {
@@ -121,6 +122,14 @@ const paths: Record<IconName, ReactElement> = {
       <path d="M4 12h16" />
       <rect x="8" y="5" width="8" height="5" rx="1" />
       <rect x="8" y="14" width="8" height="5" rx="1" />
+    </>
+  ),
+  grid: (
+    <>
+      <rect x="4" y="4" width="6.5" height="6.5" rx="1" />
+      <rect x="13.5" y="4" width="6.5" height="6.5" rx="1" />
+      <rect x="4" y="13.5" width="6.5" height="6.5" rx="1" />
+      <rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1" />
     </>
   ),
   grip: (

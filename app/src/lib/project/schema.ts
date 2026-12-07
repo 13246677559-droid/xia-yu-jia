@@ -189,12 +189,16 @@ function parseBulletItem(value: unknown, path: string): BulletItem {
       ),
     );
   }
+  if (record.showDot !== undefined && typeof record.showDot !== "boolean") {
+    fail(`${path}.showDot`, "必须是布尔值");
+  }
   return {
     id: asString(record.id, `${path}.id`),
     text,
     notes,
     aligns,
     noteAligns,
+    ...(typeof record.showDot === "boolean" ? { showDot: record.showDot } : {}),
   };
 }
 

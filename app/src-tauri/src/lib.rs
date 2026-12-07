@@ -304,7 +304,9 @@ fn tectonic_path() -> Result<PathBuf, String> {
     if let Ok(executable) = std::env::current_exe() {
         if let Some(dir) = executable.parent() {
             candidates.push(dir.join("tectonic"));
+            candidates.push(dir.join("tectonic.exe"));
             candidates.push(dir.join("tectonic-aarch64-apple-darwin"));
+            candidates.push(dir.join("tectonic-x86_64-pc-windows-msvc.exe"));
         }
     }
     candidates.push(
@@ -314,11 +316,24 @@ fn tectonic_path() -> Result<PathBuf, String> {
     );
     candidates.push(
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("binaries")
+            .join("tectonic-x86_64-pc-windows-msvc.exe"),
+    );
+    candidates.push(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("..")
             .join("tools")
             .join("tectonic")
             .join("tectonic"),
+    );
+    candidates.push(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("tools")
+            .join("tectonic")
+            .join("tectonic.exe"),
     );
     candidates
         .into_iter()
@@ -332,6 +347,7 @@ fn bundle_path() -> Result<PathBuf, String> {
         if let Some(dir) = executable.parent() {
             candidates.push(dir.join("..").join("Resources").join("tectonic-bundle"));
             candidates.push(dir.join("tectonic-bundle"));
+            candidates.push(dir.join("resources").join("tectonic-bundle"));
         }
     }
     candidates.push(

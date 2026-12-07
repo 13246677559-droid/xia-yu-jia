@@ -9,7 +9,11 @@ export type RichMark =
 export type RichNode =
   | { type: "text"; text: string }
   | { type: "math"; tex: string; display: boolean }
-  | { type: "mark"; mark: RichMark; children: RichNode[] };
+  | { type: "mark"; mark: RichMark; children: RichNode[] }
+  | { type: "size"; scale: number; children: RichNode[] };
+
+const MIN_SIZE = 50;
+const MAX_SIZE = 200;
 
 const MARKERS: Array<{ token: string; mark: RichMark }> = [
   { token: "**", mark: "emphasis" },
@@ -37,6 +41,26 @@ function parseSegment(text: string): RichNode[] {
   };
 
   while (index < text.length) {
+    if (text.startsWith("{{size:", index)) {
+      const pipe = text.indexOf("|", index + 7);
+      const close = pipe >= 0 ? text.indexOf("}}", pipe + 1) : -1;
+      const scale = pipe >= 0 ? Number(text.slice(index + 7, pipe).trim()) : NaN;
+      if (
+        close >= 0 &&
+        Number.isFinite(scale) &&
+        scale >= MIN_SIZE &&
+        scale <= MAX_SIZE
+      ) {
+        flush();
+        nodes.push({
+          type: "size",
+          scale,
+          children: parseSegment(text.slice(pipe + 1, close)),
+        });
+        index = close + 2;
+        continue;
+      }
+    }
     if (text.startsWith("$$", index)) {
       const close = findClosing(text, index + 2, "$$");
       if (close >= 0) {
@@ -119,6 +143,19 @@ export function splitRichLines(nodes: RichNode[]): RichNode[][] {
         return;
       }
       const childLines = splitRichLines(node.children);
+      if (node.type === "size") {
+        childLines.forEach((childLine, index) => {
+          if (index > 0) lines.push([]);
+          if (childLine.length > 0) {
+            lines[lines.length - 1].push({
+              type: "size",
+              scale: node.scale,
+              children: childLine,
+            });
+          }
+        });
+        return;
+      }
       childLines.forEach((childLine, index) => {
         if (index > 0) lines.push([]);
         if (childLine.length > 0) {

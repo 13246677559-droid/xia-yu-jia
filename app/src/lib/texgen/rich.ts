@@ -39,6 +39,9 @@ function nodeToTex(node: RichNode, options: RichTexOptions): string {
     return `$${node.tex}$`;
   }
   const inner = node.children.map((child) => nodeToTex(child, options)).join("");
+  if (node.type === "size") {
+    return `\\xyjinlinesize{${node.scale}}{${inner}}`;
+  }
   switch (node.mark) {
     case "emphasis":
       return `\\kw{${inner}}`;

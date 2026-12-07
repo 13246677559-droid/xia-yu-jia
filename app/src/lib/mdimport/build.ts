@@ -76,6 +76,7 @@ export function buildProjectFromDeck(deck: MdDeck): BuiltImport {
               bullet.noteAligns = item.notes.map((note) =>
                 note.lines.map((line) => (line.center ? "center" : "left")),
               );
+              if (item.showDot === false) bullet.showDot = false;
               return bullet;
             });
             const block: BulletsBlock = {

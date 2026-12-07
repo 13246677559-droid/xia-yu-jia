@@ -58,6 +58,17 @@ function richNode(node: ReturnType<typeof parseRich>[number], key: number) {
     return <MathTex key={key} tex={node.tex} display={node.display} />;
   }
   const children = node.children.map((child, index) => richNode(child, index));
+  if (node.type === "size") {
+    return (
+      <span
+        className="rich-size"
+        style={{ fontSize: `${node.scale}%` }}
+        key={key}
+      >
+        {children}
+      </span>
+    );
+  }
   if (node.mark === "emphasis") {
     return <strong className="kw" key={key}>{children}</strong>;
   }
@@ -234,7 +245,7 @@ export function SlidePreview({
           )}
           {items.map((item) => (
             <div className="slide-bullet" key={item.id}>
-              <i className="slide-bullet-dot" />
+              {item.showDot !== false && <i className="slide-bullet-dot" />}
               <div className="slide-bullet-text">
                 <RichLines text={item.text} aligns={item.aligns} />
                 {item.notes.map(

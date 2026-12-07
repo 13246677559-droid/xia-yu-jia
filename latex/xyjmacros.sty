@@ -325,4 +325,11 @@
     \end{tikzpicture}%
   }%
 }
+
+\makeatletter
+\newcommand{\xyjinlinesize}[2]{%
+  {\fontsize{\strip@pt\dimexpr\f@size pt*#1/100\relax}{\strip@pt\dimexpr\baselineskip*#1/100\relax}\selectfont #2}%
+}
+\makeatother
+
 \endinput

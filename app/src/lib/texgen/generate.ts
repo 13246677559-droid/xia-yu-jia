@@ -180,7 +180,8 @@ function bulletItemTex(item: BulletItem, path: string): string {
         `\n    \\xyjnote{${alignedLines(note, aligns, "xyjnotecenterline")}}`,
     )
     .join("");
-  return `\\item ${text}${notes}`;
+  const label = item.showDot === false ? "[]" : "";
+  return `\\item${label} ${text}${notes}`;
 }
 
 function bulletsBlockTex(

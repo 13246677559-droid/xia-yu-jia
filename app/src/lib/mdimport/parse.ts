@@ -344,6 +344,38 @@ function stripCenterMarker(text: string): { text: string; center: boolean } {
   return { text: match[1].trimEnd(), center: true };
 }
 
+function stripBulletMarkers(text: string): {
+  text: string;
+  center: boolean;
+  showDot: boolean;
+} {
+  let value = text.trimEnd();
+  let center = false;
+  let showDot = true;
+  let changed = true;
+  while (changed) {
+    changed = false;
+    if (!center) {
+      const match = /^(.*?)\s*\{\.center\}\s*$/.exec(value);
+      if (match) {
+        value = match[1].trimEnd();
+        center = true;
+        changed = true;
+        continue;
+      }
+    }
+    if (showDot) {
+      const match = /^(.*?)\s*\{\.nodot\}\s*$/.exec(value);
+      if (match) {
+        value = match[1].trimEnd();
+        showDot = false;
+        changed = true;
+      }
+    }
+  }
+  return { text: value, center, showDot };
+}
+
 function visibleBulletText(text: string, line: number) {
   if (!hasVisibleRich(text)) fail(line, "要点或辅助说明不能为空");
 }
@@ -389,11 +421,12 @@ function parseBulletBody(lines: Array<{ text: string; line: number }>): MdBullet
       continue;
     }
     if (/^- /.test(text)) {
-      const parsed = stripCenterMarker(raw.slice(2));
+      const parsed = stripBulletMarkers(raw.slice(2));
       visibleBulletText(parsed.text, line);
       currentItem = {
         lines: [{ text: parsed.text, center: parsed.center }],
         notes: [],
+        showDot: parsed.showDot,
       };
       currentNote = null;
       items.push(currentItem);

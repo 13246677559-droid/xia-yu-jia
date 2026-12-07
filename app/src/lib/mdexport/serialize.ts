@@ -118,9 +118,11 @@ function serializeBulletsBlock(block: Block & { kind: "bullets" }, slide: Slide)
     textLines.forEach((text, lineIndex) => {
       checkText(text, `《${slide.title}》第 ${itemIndex + 1} 条要点`);
       const rendered = lineWithCenter(text, aligns[lineIndex] === "center");
+      const dotMarker =
+        lineIndex === 0 && item.showDot === false ? " {.nodot}" : "";
       lines.push(
         lineIndex === 0
-          ? `- ${rendered}`.trimEnd()
+          ? `- ${rendered}${dotMarker}`.trimEnd()
           : `  | ${rendered}`.trimEnd(),
       );
     });

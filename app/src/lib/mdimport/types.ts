@@ -58,6 +58,7 @@ export interface MdBulletNote {
 export interface MdBulletItem {
   lines: MdBulletLine[];
   notes: MdBulletNote[];
+  showDot?: boolean;
 }
 
 export interface MdTextBlock {

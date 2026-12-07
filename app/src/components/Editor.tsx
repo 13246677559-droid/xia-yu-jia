@@ -76,6 +76,7 @@ import { Icon } from "./Icons";
 import { SlidePreview } from "./SlidePreview";
 import { PdfPreview } from "./PdfPreview";
 import { PaletteGallery } from "./PaletteGallery";
+import { SlideOverview } from "./SlideOverview";
 
 interface EditorProps {
   project: Project;
@@ -175,6 +176,9 @@ function htmlFromNode(node: ReturnType<typeof parseRich>[number]): string {
     return escapeHtml(node.display ? `$$${node.tex}$$` : `$${node.tex}$`);
   }
   const inner = node.children.map(htmlFromNode).join("");
+  if (node.type === "size") {
+    return `<span class="rich-size" data-size="${node.scale}" style="font-size:${node.scale}%">${inner}</span>`;
+  }
   if (node.mark === "emphasis") return `<strong class="kw">${inner}</strong>`;
   if (node.mark === "italic") return `<em>${inner}</em>`;
   if (node.mark === "underline") return `<u>${inner}</u>`;
@@ -204,6 +208,9 @@ function serialize(node: Node): string {
     return `~~${inner}~~`;
   }
   if (element.tagName === "MARK") return `==${inner}==`;
+  if (element.tagName === "SPAN" && element.classList.contains("rich-size")) {
+    return `{{size:${element.dataset.size ?? "100"}|${inner}}}`;
+  }
   if (element.tagName === "SPAN" && element.classList.contains("overline")) {
     return `^^${inner}^^`;
   }
@@ -328,7 +335,11 @@ function sanitizeEditor(element: HTMLElement, keepLines = false) {
       node.replaceWith(strike);
       return;
     }
-    if (tag === "SPAN" && !node.classList.contains("overline")) {
+    if (
+      tag === "SPAN" &&
+      !node.classList.contains("overline") &&
+      !node.classList.contains("rich-size")
+    ) {
       const parent = node.parentNode;
       if (!parent) return;
       while (node.firstChild) parent.insertBefore(node.firstChild, node);
@@ -356,13 +367,18 @@ function sanitizeEditor(element: HTMLElement, keepLines = false) {
         (attribute.name === "data-align" ||
           attribute.name === "style" ||
           attribute.name === "class");
+      const keepSize =
+        tag === "SPAN" &&
+        node.classList.contains("rich-size") &&
+        (attribute.name === "data-size" || attribute.name === "style");
       const keep =
         (attribute.name === "class" && (tag === "STRONG" || tag === "SPAN")) ||
-        keepLine;
+        keepLine ||
+        keepSize;
       if (!keep) node.removeAttribute(attribute.name);
     });
     if (tag === "STRONG") node.className = "kw";
-    if (tag === "SPAN") node.className = "overline";
+    if (tag === "SPAN" && node.classList.contains("overline")) node.className = "overline";
   });
 }
 
@@ -466,7 +482,7 @@ function RichField({
       above = false;
       top = rect.bottom + 8;
     }
-    const toolbarWidth = 360;
+    const toolbarWidth = 470;
     setToolbar({
       top,
       left: Math.min(
@@ -560,6 +576,121 @@ function RichField({
           : textNode.length;
       if (start >= end) continue;
       const wrapper = createMarkElement(mark);
+      if (start === 0 && end === textNode.length) {
+        textNode.parentNode?.replaceChild(wrapper, textNode);
+        wrapper.appendChild(textNode);
+      } else {
+        if (end < textNode.length) textNode.splitText(end);
+        const selected = start > 0 ? textNode.splitText(start) : textNode;
+        selected.parentNode?.replaceChild(wrapper, selected);
+        wrapper.appendChild(selected);
+      }
+      created.push(wrapper);
+    }
+
+    if (created.length === 1) {
+      const nextRange = document.createRange();
+      nextRange.selectNodeContents(created[0]);
+      selection.removeAllRanges();
+      selection.addRange(nextRange);
+    } else if (created.length > 1) {
+      const ordered = [...created].reverse();
+      try {
+        const nextRange = document.createRange();
+        nextRange.setStartBefore(ordered[0]);
+        nextRange.setEndAfter(ordered[ordered.length - 1]);
+        selection.removeAllRanges();
+        selection.addRange(nextRange);
+      } catch {
+        selection.removeAllRanges();
+      }
+    }
+    emit();
+    sync();
+  };
+
+  const applySize = (scale: number) => {
+    const element = ref.current;
+    if (!element) return;
+    const selection = window.getSelection();
+    if (!selection || selection.rangeCount === 0) return;
+    const range = selection.getRangeAt(0);
+    if (range.collapsed || !element.contains(range.commonAncestorContainer)) return;
+
+    const anchor =
+      range.commonAncestorContainer.nodeType === Node.TEXT_NODE
+        ? range.commonAncestorContainer.parentNode
+        : range.commonAncestorContainer;
+    const existing =
+      (anchor as HTMLElement | null)?.closest?.(".rich-size") ?? null;
+
+    if (existing && element.contains(existing)) {
+      if (scale === 100 || Number((existing as HTMLElement).dataset.size) === scale) {
+        const parent = existing.parentNode;
+        if (parent) {
+          const firstChild = existing.firstChild;
+          const lastChild = existing.lastChild;
+          while (existing.firstChild) {
+            parent.insertBefore(existing.firstChild, existing);
+          }
+          parent.removeChild(existing);
+          if (firstChild && lastChild) {
+            try {
+              const nextRange = document.createRange();
+              nextRange.setStartBefore(firstChild);
+              nextRange.setEndAfter(lastChild);
+              selection.removeAllRanges();
+              selection.addRange(nextRange);
+            } catch {
+              selection.removeAllRanges();
+            }
+          }
+        }
+      } else {
+        (existing as HTMLElement).dataset.size = String(scale);
+        (existing as HTMLElement).style.fontSize = `${scale}%`;
+      }
+      emit();
+      sync();
+      return;
+    }
+
+    if (scale === 100) return;
+
+    const startNode = range.startContainer;
+    const startOffset = range.startOffset;
+    const endNode = range.endContainer;
+    const endOffset = range.endOffset;
+    const textNodes: Text[] = [];
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    let node = walker.nextNode() as Text | null;
+    while (node) {
+      if (range.intersectsNode(node)) textNodes.push(node);
+      node = walker.nextNode() as Text | null;
+    }
+
+    const createSizeElement = () => {
+      const span = document.createElement("span");
+      span.className = "rich-size";
+      span.dataset.size = String(scale);
+      span.style.fontSize = `${scale}%`;
+      return span;
+    };
+
+    const created: HTMLElement[] = [];
+    for (let index = textNodes.length - 1; index >= 0; index -= 1) {
+      const textNode = textNodes[index];
+      if (textNode.parentElement?.closest(".rich-size")) continue;
+      const start =
+        textNode === startNode && startNode.nodeType === Node.TEXT_NODE
+          ? startOffset
+          : 0;
+      const end =
+        textNode === endNode && endNode.nodeType === Node.TEXT_NODE
+          ? endOffset
+          : textNode.length;
+      if (start >= end) continue;
+      const wrapper = createSizeElement();
       if (start === 0 && end === textNode.length) {
         textNode.parentNode?.replaceChild(wrapper, textNode);
         wrapper.appendChild(textNode);
@@ -727,6 +858,28 @@ function RichField({
             >
               H
             </button>
+            <span className="toolbar-sep" aria-hidden="true" />
+            <button
+              className="format-size"
+              onClick={() => applySize(85)}
+              title="小字号 85%"
+            >
+              小
+            </button>
+            <button
+              className="format-size"
+              onClick={() => applySize(100)}
+              title="标准字号 100%"
+            >
+              标准
+            </button>
+            <button
+              className="format-size"
+              onClick={() => applySize(115)}
+              title="大字号 115%"
+            >
+              大
+            </button>
             {onLineAlignsChange && (
               <>
                 <button
@@ -775,7 +928,9 @@ function LayoutControls({
   onChange: (patch: { scale?: number; offsetX?: number; offsetY?: number }) => void;
 }) {
   return (
-    <div className="layout-controls">
+    <details className="block-details">
+      <summary>大小和位置</summary>
+      <div className="layout-controls">
       <label>
         {scaleLabel}
         <input
@@ -816,7 +971,8 @@ function LayoutControls({
       >
         重置
       </button>
-    </div>
+      </div>
+    </details>
   );
 }
 
@@ -830,7 +986,9 @@ function PositionControls({
   onChange: (patch: { offsetX?: number; offsetY?: number }) => void;
 }) {
   return (
-    <div className="layout-controls position-controls">
+    <details className="block-details">
+      <summary>位置</summary>
+      <div className="layout-controls position-controls">
       <label>
         横向位置
         <input
@@ -862,7 +1020,8 @@ function PositionControls({
         重置位置
       </button>
       <span className="position-hint">也可以在右侧预览里直接拖动</span>
-    </div>
+      </div>
+    </details>
   );
 }
 
@@ -923,6 +1082,9 @@ export function Editor({
   const [exportOpen, setExportOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [overviewOpen, setOverviewOpen] = useState(false);
+  const [addBlockMenu, setAddBlockMenu] = useState<number | null>(null);
+  const [openNotes, setOpenNotes] = useState<Set<string>>(() => new Set());
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [chapterModal, setChapterModal] = useState<{
@@ -1271,6 +1433,19 @@ export function Editor({
       ? project.sections.find((item) => item.id === sectionId)
       : project.sections.find((item) => item.slides.some((slide) => slide.id === id));
     if (section) setSelectedSectionId(section.id);
+  };
+
+  const toggleNotes = (itemId: string) => {
+    setOpenNotes((previous) => {
+      const next = new Set(previous);
+      if (next.has(itemId)) next.delete(itemId);
+      else next.add(itemId);
+      return next;
+    });
+  };
+
+  const openNotesFor = (itemId: string) => {
+    setOpenNotes((previous) => new Set(previous).add(itemId));
   };
 
   const updateCover = (patch: Partial<Cover>) => {
@@ -1992,17 +2167,64 @@ export function Editor({
   ) => {
     updateBlockAnywhere(block.id, (current) => {
       const bullets = current as BulletsBlock;
+      const lineCount = value.split("\n").length;
       return {
-        items: bullets.items.map((item) =>
-          item.id === itemId
-            ? {
-                ...item,
-                notes: item.notes.map((note, index) =>
-                  index === noteIndex ? value : note,
-                ),
-              }
-            : item,
-        ),
+        items: bullets.items.map((item) => {
+          if (item.id !== itemId) return item;
+          const noteAligns = item.notes.map((note, index) => {
+            const existing =
+              item.noteAligns?.[index] ??
+              Array.from(
+                { length: note.split("\n").length },
+                () => "left" as LineAlign,
+              );
+            if (index !== noteIndex) return existing;
+            return Array.from(
+              { length: lineCount },
+              (_, lineIndex) => existing[lineIndex] ?? "left",
+            );
+          });
+          return {
+            ...item,
+            notes: item.notes.map((note, index) =>
+              index === noteIndex ? value : note,
+            ),
+            noteAligns,
+          };
+        }),
+      };
+    });
+  };
+
+  const moveBulletNote = (
+    block: BulletsBlock,
+    itemId: string,
+    noteIndex: number,
+    direction: -1 | 1,
+  ) => {
+    const target = noteIndex + direction;
+    if (target < 0) return;
+    updateBlockAnywhere(block.id, (current) => {
+      const bullets = current as BulletsBlock;
+      return {
+        items: bullets.items.map((item) => {
+          if (item.id !== itemId) return item;
+          if (target >= item.notes.length) return item;
+          const notes = [...item.notes];
+          [notes[noteIndex], notes[target]] = [notes[target], notes[noteIndex]];
+          const noteAligns = item.notes.map((note, index) => [
+            ...(item.noteAligns?.[index] ??
+              Array.from(
+                { length: note.split("\n").length },
+                () => "left" as LineAlign,
+              )),
+          ]);
+          [noteAligns[noteIndex], noteAligns[target]] = [
+            noteAligns[target],
+            noteAligns[noteIndex],
+          ];
+          return { ...item, notes, noteAligns };
+        }),
       };
     });
   };
@@ -2533,7 +2755,18 @@ export function Editor({
             {block.items.map((item) => (
               <div className="bullet-item" key={item.id}>
                 <div className="item-row">
-                  <i className="item-dot" />
+                  <button
+                    type="button"
+                    className={`item-dot ${item.showDot === false ? "is-hidden" : ""}`}
+                    onClick={() =>
+                      updateBulletItem(block, item.id, {
+                        showDot: item.showDot === false,
+                      })
+                    }
+                    title={item.showDot === false ? "显示圆点" : "隐藏圆点"}
+                    aria-label={item.showDot === false ? "显示圆点" : "隐藏圆点"}
+                    aria-pressed={item.showDot !== false}
+                  />
                   <RichField
                     key={`${item.id}-text`}
                     variant="compact"
@@ -2553,39 +2786,90 @@ export function Editor({
                     <Icon name="close" size={13} />
                   </button>
                 </div>
-                <div className="bullet-notes">
-                  {item.notes.map((note, noteIndex) => (
-                    <div className="bullet-note-row" key={noteIndex}>
-                      <RichField
-                        key={`${item.id}-note-${noteIndex}`}
-                        variant="compact"
-                        value={note}
-                        placeholder="辅助说明"
-                        lineAligns={lineAlignsOf(note, item.noteAligns?.[noteIndex])}
-                        onLineAlignsChange={(next) =>
-                          updateBulletNoteAligns(block, item.id, noteIndex, next)
-                        }
-                        onChange={(value) =>
-                          updateBulletNote(block, item.id, noteIndex, value)
-                        }
-                      />
-                      <button
-                        className="icon-btn tiny"
-                        onClick={() => removeBulletNote(block, item.id, noteIndex)}
-                        aria-label="删除辅助说明"
-                      >
-                        <Icon name="close" size={12} />
-                      </button>
-                    </div>
-                  ))}
+                {item.notes.length > 0 ? (
+                  <button
+                    className={`note-toggle ${openNotes.has(item.id) ? "open" : ""}`}
+                    onClick={() => toggleNotes(item.id)}
+                  >
+                    <Icon
+                      name={openNotes.has(item.id) ? "up" : "down"}
+                      size={12}
+                    />
+                    辅助说明 {item.notes.length}
+                  </button>
+                ) : (
                   <button
                     className="add-note"
-                    onClick={() => addBulletNote(block, item.id)}
+                    onClick={() => {
+                      addBulletNote(block, item.id);
+                      openNotesFor(item.id);
+                    }}
                   >
                     <Icon name="plus" size={12} />
                     辅助说明
                   </button>
-                </div>
+                )}
+                {openNotes.has(item.id) && item.notes.length > 0 && (
+                  <div className="bullet-notes">
+                    {item.notes.map((note, noteIndex) => (
+                      <div className="bullet-note-row" key={noteIndex}>
+                        <RichField
+                          key={`${item.id}-note-${noteIndex}`}
+                          variant="compact"
+                          value={note}
+                          placeholder="辅助说明"
+                          lineAligns={lineAlignsOf(note, item.noteAligns?.[noteIndex])}
+                          onLineAlignsChange={(next) =>
+                            updateBulletNoteAligns(block, item.id, noteIndex, next)
+                          }
+                          onChange={(value) =>
+                            updateBulletNote(block, item.id, noteIndex, value)
+                          }
+                        />
+                        {item.notes.length > 1 && (
+                          <div className="note-actions">
+                            <button
+                              className="icon-btn tiny"
+                              onClick={() =>
+                                moveBulletNote(block, item.id, noteIndex, -1)
+                              }
+                              disabled={noteIndex === 0}
+                              aria-label="上移辅助说明"
+                              title="上移辅助说明"
+                            >
+                              <Icon name="up" size={12} />
+                            </button>
+                            <button
+                              className="icon-btn tiny"
+                              onClick={() =>
+                                moveBulletNote(block, item.id, noteIndex, 1)
+                              }
+                              disabled={noteIndex === item.notes.length - 1}
+                              aria-label="下移辅助说明"
+                              title="下移辅助说明"
+                            >
+                              <Icon name="down" size={12} />
+                            </button>
+                          </div>
+                        )}
+                        <button
+                          className="icon-btn tiny"
+                          onClick={() => removeBulletNote(block, item.id, noteIndex)}
+                          aria-label="删除辅助说明"
+                        >
+                          <Icon name="close" size={12} />
+                        </button>
+                      </div>
+                    ))}
+                    <button
+                      className="add-note"
+                      onClick={() => addBulletNote(block, item.id)}
+                    >
+                      <Icon name="plus" size={12} />
+                      辅助说明
+                    </button>
+                  </div>
+                )}
               </div>
             ))}
           </div>
@@ -2902,14 +3186,35 @@ export function Editor({
     );
   };
 
-  const renderAddButtons = (pane: number) => (
-    <div className="block-add-buttons">
-      {BLOCK_KINDS.map((kind) => (
-        <button key={kind} className="mini-btn" onClick={() => addBlock(kind, pane)}>
-          <Icon name="plus" size={12} />
-          {blockKindLabel[kind]}
-        </button>
-      ))}
+  const renderAddButtons = (pane: number, label: string) => (
+    <div className="add-content-wrap">
+      <button
+        className="add-content-btn"
+        onClick={() =>
+          setAddBlockMenu((previous) => (previous === pane ? null : pane))
+        }
+      >
+        <Icon name="plus" size={13} />
+        {label}
+      </button>
+      {addBlockMenu === pane && (
+        <>
+          <div className="menu-backdrop" onClick={() => setAddBlockMenu(null)} />
+          <div className="add-content-menu">
+            {BLOCK_KINDS.map((kind) => (
+              <button
+                key={kind}
+                onClick={() => {
+                  setAddBlockMenu(null);
+                  addBlock(kind, pane);
+                }}
+              >
+                {blockKindLabel[kind]}
+              </button>
+            ))}
+          </div>
+        </>
+      )}
     </div>
   );
 
@@ -3023,10 +3328,7 @@ export function Editor({
   );
 
   const renderAddRow = (pane: number, label: string) => (
-    <div className="block-add-row">
-      <span className="field-label">{label}</span>
-      {renderAddButtons(pane)}
-    </div>
+    <div className="block-add-row">{renderAddButtons(pane, label)}</div>
   );
 
   const layoutGlyph = (layout: SlideLayout) => (
@@ -3127,10 +3429,6 @@ export function Editor({
         </button>
 
         <div className="topbar-right">
-          <span className="status">
-            <i />
-            已同步
-          </span>
           <div className="import-wrap">
             <button
               className="btn ghost import-btn"
@@ -3264,7 +3562,16 @@ export function Editor({
         <aside className="rail">
           <div className="rail-head">
             <span>幻灯片</span>
-            <div className="add-wrap">
+            <div className="rail-head-actions">
+              <button
+                className="icon-btn"
+                onClick={() => setOverviewOpen(true)}
+                aria-label="页面总览"
+                title="页面总览"
+              >
+                <Icon name="grid" size={14} />
+              </button>
+              <div className="add-wrap">
               <button
                 className="icon-btn"
                 onClick={() => setAddMenuOpen((value) => !value)}
@@ -3310,6 +3617,7 @@ export function Editor({
                   </div>
                 </>
               )}
+              </div>
             </div>
           </div>
 
@@ -3705,36 +4013,38 @@ export function Editor({
                 </div>
               )}
 
-              <div className="footnotes-editor">
-                <div className="footnotes-head">
+              <details className="footnotes-editor">
+                <summary className="footnotes-head">
                   <span className="field-label">脚注</span>
                   <span className="footnotes-count">
                     {selectedSlide.footnotes?.length ?? 0} 条
                   </span>
+                </summary>
+                <div className="footnotes-body">
+                  {(selectedSlide.footnotes ?? []).map((note, index) => (
+                    <div className="footnote-editor-row" key={index}>
+                      <span className="footnote-editor-index">注 {index + 1}</span>
+                      <RichField
+                        variant="compact"
+                        value={note}
+                        placeholder="脚注内容"
+                        onChange={(value) => updateFootnote(index, value)}
+                      />
+                      <button
+                        className="icon-btn tiny"
+                        onClick={() => removeFootnote(index)}
+                        aria-label="删除脚注"
+                      >
+                        <Icon name="close" size={12} />
+                      </button>
+                    </div>
+                  ))}
+                  <button className="add-item" onClick={addFootnote}>
+                    <Icon name="plus" size={12} />
+                    脚注
+                  </button>
                 </div>
-                {(selectedSlide.footnotes ?? []).map((note, index) => (
-                  <div className="footnote-editor-row" key={index}>
-                    <span className="footnote-editor-index">注 {index + 1}</span>
-                    <RichField
-                      variant="compact"
-                      value={note}
-                      placeholder="脚注内容"
-                      onChange={(value) => updateFootnote(index, value)}
-                    />
-                    <button
-                      className="icon-btn tiny"
-                      onClick={() => removeFootnote(index)}
-                      aria-label="删除脚注"
-                    >
-                      <Icon name="close" size={12} />
-                    </button>
-                  </div>
-                ))}
-                <button className="add-item" onClick={addFootnote}>
-                  <Icon name="plus" size={12} />
-                  脚注
-                </button>
-              </div>
+              </details>
             </>
           )}
 
@@ -3745,7 +4055,6 @@ export function Editor({
 
         <aside className="preview-pane">
           <div className="preview-head">
-            <span>预览</span>
             <div className="preview-nav">
               <button className="icon-btn" onClick={goPrev} aria-label="上一页">
                 <Icon name="left" />
@@ -3757,7 +4066,6 @@ export function Editor({
                 <Icon name="right" />
               </button>
             </div>
-            <span className="zoom">适应</span>
             {isDesktop && (
               <div className="preview-mode-switch">
                 <button
@@ -3948,6 +4256,22 @@ export function Editor({
           </div>,
           document.body,
         )}
+
+      {overviewOpen && (
+        <SlideOverview
+          project={project}
+          assetUrls={assetUrls}
+          selectedId={selectedId}
+          onSelect={(slideId, sectionId) => {
+            selectSlide(slideId, sectionId);
+            setOverviewOpen(false);
+          }}
+          onReorder={(slideId, sectionId, insertIndex) =>
+            moveSlide(slideId, sectionId, insertIndex)
+          }
+          onClose={() => setOverviewOpen(false)}
+        />
+      )}
 
       {paletteOpen && (
         <PaletteGallery

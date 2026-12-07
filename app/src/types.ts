@@ -48,6 +48,7 @@ export interface BulletItem {
   notes: string[];
   aligns?: LineAlign[];
   noteAligns?: LineAlign[][];
+  showDot?: boolean;
 }
 
 export interface BulletsBlock {

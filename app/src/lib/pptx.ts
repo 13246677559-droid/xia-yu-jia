@@ -15,7 +15,10 @@ import { blockHasVisibleContent, hasVisibleRich, plainText, stripCaptionNumber }
 import { isCodeComment } from "./code";
 import { endingDate, endingPresenter, endingTitle } from "./ending";
 
-const FONT = "PingFang SC";
+const FONT =
+  typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent)
+    ? "Microsoft YaHei"
+    : "PingFang SC";
 const TEXT = "1F2328";
 const MUTED = "5F6368";
 const DIVIDER = "C1C6C8";
@@ -60,6 +63,22 @@ function measureWidth(text: string, fontSizePt: number): number {
     0,
     ...value.split("\n").map((line) => context.measureText(line).width),
   );
+}
+
+function maxRichScale(text: string): number {
+  let max = 1;
+  const walk = (nodes: RichNode[]) => {
+    nodes.forEach((node) => {
+      if (node.type === "size") {
+        max = Math.max(max, node.scale / 100);
+        walk(node.children);
+        return;
+      }
+      if (node.type === "mark") walk(node.children);
+    });
+  };
+  walk(parseRich(text));
+  return max;
 }
 
 function measureLines(text: string, widthInches: number, fontSizePt: number): number {
@@ -140,6 +159,15 @@ function nodesToRuns(
         addText(node.display ? `$$${node.tex}$$` : `$${node.tex}$`, style);
         return;
       }
+      if (node.type === "size") {
+        const scale =
+          typeof style.sizeScale === "number" ? style.sizeScale : 1;
+        walk(node.children, {
+          ...style,
+          sizeScale: (scale * node.scale) / 100,
+        });
+        return;
+      }
       const mark = node.mark as RichMark;
       if (mark === "emphasis") {
         walk(node.children, { ...style, bold: true, color: accent });
@@ -161,13 +189,33 @@ function nodesToRuns(
   return runs;
 }
 
+function scaleRuns(runs: Run[], fontSize?: number): Run[] {
+  return runs.map((run) => {
+    const options = run.options ?? {};
+    const scale =
+      typeof options.sizeScale === "number" ? options.sizeScale : 1;
+    const { sizeScale, ...rest } = options;
+    if (fontSize !== undefined && scale !== 1) {
+      return {
+        text: run.text,
+        options: { ...rest, fontSize: fontSize * scale },
+      };
+    }
+    return { text: run.text, options: rest };
+  });
+}
+
 function richRuns(
   text: string,
   base: string,
   accent: string,
   highlight = "FFF3C4",
+  fontSize?: number,
 ): Run[] {
-  return nodesToRuns(parseRich(text), base, accent, highlight);
+  return scaleRuns(
+    nodesToRuns(parseRich(text), base, accent, highlight),
+    fontSize,
+  );
 }
 
 function lineRuns(
@@ -182,15 +230,25 @@ function lineRuns(
   const lines = splitRichLines(parseRich(text));
   const runs: Run[] = [];
   lines.forEach((nodes, lineIndex) => {
-    const textRuns = nodesToRuns(nodes, base, accent, highlight);
+    const textRuns = scaleRuns(
+      nodesToRuns(nodes, base, accent, highlight),
+      fontSize,
+    );
     if (textRuns.length === 0) textRuns.push({ text: "" });
     const align = aligns?.[lineIndex] === "center" ? "center" : "left";
+    if (lineIndex === 0 && prefix) {
+      runs.push({ text: prefix, options: { fontSize, align } });
+    }
     textRuns.forEach((run, runIndex) => {
+      const runFontSize =
+        typeof run.options?.fontSize === "number"
+          ? run.options.fontSize
+          : fontSize;
       runs.push({
-        text: (lineIndex === 0 && runIndex === 0 ? prefix : "") + run.text,
+        text: run.text,
         options: {
           ...run.options,
-          fontSize,
+          fontSize: runFontSize,
           align,
           breakLine: runIndex === textRuns.length - 1 && lineIndex < lines.length - 1,
         },
@@ -232,7 +290,17 @@ function bulletRuns(
     }
   }
   items.forEach((item) => {
-    runs.push(...lineRuns(item.text, item.aligns, base, accent, highlight, 14, "•  "));
+    runs.push(
+      ...lineRuns(
+        item.text,
+        item.aligns,
+        base,
+        accent,
+        highlight,
+        14,
+        item.showDot === false ? "   " : "•  ",
+      ),
+    );
     if (runs.length > 0) {
       runs[runs.length - 1].options = {
         ...runs[runs.length - 1].options,
@@ -472,7 +540,7 @@ export async function exportPptx(
     fill: { color: palette.primary },
     line: { color: palette.primary },
   });
-  cover.addText(richRuns(project.cover.title, "FFFFFF", palette.accent, palette.soft) as any, {
+  cover.addText(richRuns(project.cover.title, "FFFFFF", palette.accent, palette.soft, 38) as any, {
     x: 0.8,
     y: 1.78,
     w: 11.73,
@@ -494,14 +562,21 @@ export async function exportPptx(
   let fieldY = 4.05;
   project.cover.fields.forEach((field) => {
     const size = field.size === "lg" ? 18 : field.size === "md" ? 14 : 10;
-    const value = `${field.showLabel ? `${field.label}：` : ""}${plainText(field.value)}`;
-    cover.addText(value, {
+    const color = field.size === "lg" ? TEXT : MUTED;
+    const runs: Run[] = [];
+    if (field.showLabel) {
+      runs.push({ text: `${field.label}：`, options: {} });
+    }
+    runs.push(
+      ...richRuns(field.value, color, palette.accentText, palette.soft, size),
+    );
+    cover.addText(runs as any, {
       x: 0.8,
       y: fieldY,
       w: 11.73,
       h: 0.42,
       fontSize: size,
-      color: field.size === "lg" ? TEXT : MUTED,
+      color,
       fontFace: FONT,
       align: "center",
     });
@@ -577,7 +652,7 @@ export async function exportPptx(
     slide.background = { color: "FFFFFF" };
     addHeadline(pptx, slide, project, palette, logo);
 
-    slide.addText(richRuns(slideData.title, TEXT, palette.accentText, palette.soft) as any, {
+    slide.addText(richRuns(slideData.title, TEXT, palette.accentText, palette.soft, 24) as any, {
       x: 0.55,
       y: 0.72,
       w: 12.2,
@@ -630,7 +705,7 @@ export async function exportPptx(
         ) {
           const label = block.label?.trim() || blockKindLabel[block.kind];
           const ordinal = ordinals.get(block.id) ?? 1;
-          const lines = measureLines(block.body, innerW - 0.1, 12);
+          const lines = measureLines(block.body, innerW - 0.1, 12 * maxRichScale(block.body));
           const height = 0.7 + lines * 0.24;
           const drawY = paneCentered
             ? box.y + Math.max(0, (box.h - height) / 2)
@@ -674,7 +749,7 @@ export async function exportPptx(
             fontFace: FONT,
             valign: "middle",
           });
-          slide.addText(richRuns(block.body, TEXT, palette.accentText, palette.soft) as any, {
+          slide.addText(richRuns(block.body, TEXT, palette.accentText, palette.soft, 12) as any, {
             x: blockInnerX,
             y: blockY + 0.55,
             w: innerW,
@@ -730,7 +805,7 @@ export async function exportPptx(
             });
           });
           const lineCount =
-            (title ? measureLines(title, bulletW, 16) : 0) + lines.length;
+            (title ? measureLines(title, bulletW, 16 * maxRichScale(title)) : 0) + lines.length;
           const height = Math.max(0.4, 0.16 + lineCount * 0.18);
           const drawY = paneCentered
             ? box.y + Math.max(0, (box.h - height) / 2)
@@ -811,9 +886,9 @@ export async function exportPptx(
             };
           });
           const lineCount =
-            (title ? measureLines(title, bulletW, 16) : 0) +
+            (title ? measureLines(title, bulletW, 16 * maxRichScale(title)) : 0) +
             items.reduce(
-              (count, item) => count + measureLines(item, bulletW - 0.2, 9),
+              (count, item) => count + measureLines(item, bulletW - 0.2, 9 * maxRichScale(item)),
               0,
             );
           const height = Math.max(0.35, 0.14 + lineCount * 0.16);
@@ -856,14 +931,14 @@ export async function exportPptx(
           );
           let lineCount = 0;
           if (hasVisibleRich(block.title ?? "")) {
-            lineCount += measureLines(block.title ?? "", bulletW, 16);
+            lineCount += measureLines(block.title ?? "", bulletW, 16 * maxRichScale(block.title ?? ""));
           }
           visibleItems.forEach((item) => {
-            lineCount += measureLines(item.text, bulletW - 0.1, 14);
+            lineCount += measureLines(item.text, bulletW - 0.1, 14 * maxRichScale(item.text));
             item.notes
               .filter((note) => hasVisibleRich(note))
               .forEach((note) => {
-                lineCount += measureLines(note, bulletW - 0.4, 14);
+                lineCount += measureLines(note, bulletW - 0.4, 14 * maxRichScale(note));
               });
           });
           const height = Math.max(0.35, 0.18 + lineCount * 0.28);
@@ -905,7 +980,7 @@ export async function exportPptx(
             const width = image.w * ratio;
             const height = image.h * ratio;
             const captionLines = block.caption.trim()
-              ? measureLines(block.caption, box.w - 0.3, 9)
+              ? measureLines(block.caption, box.w - 0.3, 9 * maxRichScale(block.caption))
               : 0;
             const captionHeight = captionLines > 0 ? 0.05 + captionLines * 0.18 : 0;
             const totalHeight =
@@ -943,6 +1018,7 @@ export async function exportPptx(
                     MUTED,
                     palette.accentText,
                     palette.soft,
+                    9,
                   ),
                 ] as any,
                 {
@@ -970,7 +1046,7 @@ export async function exportPptx(
           if (block.header.length > 0) {
             rows.push(
               block.header.map((cell, columnIndex) => ({
-                text: richRuns(cell, TEXT, palette.accentText, palette.soft),
+                text: richRuns(cell, TEXT, palette.accentText, palette.soft, 14),
                 options: {
                   color: TEXT,
                   fill: { color: palette.tint },
@@ -982,7 +1058,7 @@ export async function exportPptx(
           block.rows.forEach((row) => {
             rows.push(
               row.map((cell, columnIndex) => ({
-                text: richRuns(cell, TEXT, palette.accentText, palette.soft),
+                text: richRuns(cell, TEXT, palette.accentText, palette.soft, 14),
                 options: { color: TEXT, align: aligns[columnIndex] ?? "center" },
               })),
             );
@@ -994,7 +1070,7 @@ export async function exportPptx(
             for (const row of [block.header, ...block.rows]) {
               maxWidth = Math.max(
                 maxWidth,
-                measureWidth(row[columnIndex] ?? "", 14),
+                measureWidth(row[columnIndex] ?? "", 14 * maxRichScale(row[columnIndex] ?? "")),
               );
             }
             return Math.max(0.65, maxWidth / PX_PER_IN + padX * 2);
@@ -1013,20 +1089,28 @@ export async function exportPptx(
                 : (tableAreaW - tableW) / 2;
           const x = tableAreaX + placeX + block.offsetX / PX_PER_IN;
           const captionLines = block.caption.trim()
-            ? measureLines(block.caption, tableW, 9)
+            ? measureLines(block.caption, tableW, 9 * maxRichScale(block.caption))
             : 0;
           const captionHeight = captionLines > 0 ? 0.05 + captionLines * 0.18 : 0;
           const captionGap = captionLines > 0 ? 0.04 : 0;
           const rowHs = rows.map((row) => {
             const maxLines = Math.max(
               1,
-              ...row.map((cell: { text: Run[] }, columnIndex: number) =>
-                measureLines(
+              ...row.map((cell: { text: Run[] }, columnIndex: number) => {
+                const cellScale = Math.max(
+                  1,
+                  ...cell.text.map((run) =>
+                    typeof run.options?.fontSize === "number"
+                      ? run.options.fontSize / 14
+                      : 1,
+                  ),
+                );
+                return measureLines(
                   cell.text.map((run) => run.text).join(""),
                   Math.max(0.2, colWidths[columnIndex] - padX * 2),
-                  14,
-                ),
-              ),
+                  14 * cellScale,
+                );
+              }),
             );
             return Math.max(0.32, 0.08 + maxLines * 0.26);
           });
@@ -1050,6 +1134,7 @@ export async function exportPptx(
                   palette.primary,
                   palette.accentText,
                   palette.soft,
+                  9,
                 ).map((run) => ({
                   ...run,
                   options: { ...run.options, bold: true },
@@ -1169,7 +1254,7 @@ export async function exportPptx(
     ending.addImage({ data: logo.data, x: 6.217, y: 0.883, w: 0.9, h: 0.9 });
   }
   ending.addText(
-    richRuns(endingTitle(project), "FFFFFF", "FFFFFF", palette.soft) as any,
+    richRuns(endingTitle(project), "FFFFFF", "FFFFFF", palette.soft, 36) as any,
     {
       x: 0.8,
       y: 2.25,
