@@ -77,6 +77,7 @@ import { SlidePreview } from "./SlidePreview";
 import { PdfPreview } from "./PdfPreview";
 import { PaletteGallery } from "./PaletteGallery";
 import { SlideOverview } from "./SlideOverview";
+import { PageBlocksPanel } from "./PageBlocksPanel";
 
 interface EditorProps {
   project: Project;
@@ -150,6 +151,62 @@ function slideAutoScrollVelocity(
     return max * ratio;
   }
   return 0;
+}
+
+interface BulletDropTarget {
+  blockId: string;
+  index: number;
+}
+
+interface NoteDropTarget {
+  blockId: string;
+  itemId: string;
+  index: number;
+}
+
+interface BulletDragState {
+  blockId: string;
+  itemId: string;
+  text: string;
+  noteCount: number;
+  showDot: boolean;
+  width: number;
+  x: number;
+  y: number;
+  grabY: number;
+  active: boolean;
+}
+
+interface NoteDragState {
+  blockId: string;
+  itemId: string;
+  index: number;
+  text: string;
+  width: number;
+  x: number;
+  y: number;
+  grabY: number;
+  active: boolean;
+}
+
+function sameBulletDrop(
+  left: BulletDropTarget | null,
+  right: BulletDropTarget | null,
+): boolean {
+  if (!left || !right) return left === right;
+  return left.blockId === right.blockId && left.index === right.index;
+}
+
+function sameNoteDrop(
+  left: NoteDropTarget | null,
+  right: NoteDropTarget | null,
+): boolean {
+  if (!left || !right) return left === right;
+  return (
+    left.blockId === right.blockId &&
+    left.itemId === right.itemId &&
+    left.index === right.index
+  );
 }
 
 const BLOCK_KINDS: BlockKind[] = [
@@ -1128,6 +1185,17 @@ export function Editor({
     pane: number;
     index: number;
   } | null>(null);
+  const [bulletDrag, setBulletDrag] = useState<BulletDragState | null>(null);
+  const [bulletDrop, setBulletDrop] = useState<BulletDropTarget | null>(null);
+  const [noteDrag, setNoteDrag] = useState<NoteDragState | null>(null);
+  const [noteDrop, setNoteDrop] = useState<NoteDropTarget | null>(null);
+  const [noteFlash, setNoteFlash] = useState<{
+    itemId: string;
+    index: number;
+  } | null>(null);
+  const [previewZoom, setPreviewZoom] = useState(100);
+  const [previewPanning, setPreviewPanning] = useState(false);
+  const [pageBlocksOpen, setPageBlocksOpen] = useState(true);
   const [pdf, setPdf] = useState<string | null>(null);
   const [compiling, setCompiling] = useState(false);
   const [compileError, setCompileError] = useState<string | null>(null);
@@ -1169,6 +1237,51 @@ export function Editor({
     active: boolean;
   } | null>(null);
   const blockDropRef = useRef<{ pane: number; index: number } | null>(null);
+  const formRef = useRef<HTMLElement>(null);
+  const bulletDragRef = useRef<{
+    blockId: string;
+    itemId: string;
+    index: number;
+    pointerId: number;
+    startX: number;
+    startY: number;
+    pointerX: number;
+    pointerY: number;
+    active: boolean;
+    needsHitTest: boolean;
+    width: number;
+    grabY: number;
+  } | null>(null);
+  const bulletDropRef = useRef<BulletDropTarget | null>(null);
+  const bulletGhostRef = useRef<HTMLDivElement>(null);
+  const bulletRafRef = useRef<number | null>(null);
+  const bulletFlipRef = useRef<Map<string, number> | null>(null);
+  const noteDragRef = useRef<{
+    blockId: string;
+    itemId: string;
+    index: number;
+    pointerId: number;
+    startX: number;
+    startY: number;
+    pointerX: number;
+    pointerY: number;
+    active: boolean;
+    needsHitTest: boolean;
+    width: number;
+    grabY: number;
+  } | null>(null);
+  const noteDropRef = useRef<NoteDropTarget | null>(null);
+  const noteGhostRef = useRef<HTMLDivElement>(null);
+  const noteRafRef = useRef<number | null>(null);
+  const noteFlashTimerRef = useRef<number | null>(null);
+  const previewZoomRef = useRef<HTMLDivElement>(null);
+  const previewPanRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    scrollLeft: number;
+    scrollTop: number;
+  } | null>(null);
   const suppressSlideClickUntil = useRef(0);
   const sectionClickTimer = useRef<number | null>(null);
   const compileJob = useRef(0);
@@ -2196,6 +2309,60 @@ export function Editor({
     });
   };
 
+  const reorderBulletItems = (
+    block: BulletsBlock,
+    fromIndex: number,
+    toIndex: number,
+  ) => {
+    if (fromIndex === toIndex) return;
+    updateBlockAnywhere(block.id, (current) => {
+      const bullets = current as BulletsBlock;
+      if (fromIndex < 0 || fromIndex >= bullets.items.length) return {};
+      const target = Math.max(0, Math.min(toIndex, bullets.items.length - 1));
+      if (target === fromIndex) return {};
+      const items = [...bullets.items];
+      const [moved] = items.splice(fromIndex, 1);
+      items.splice(target, 0, moved);
+      return { items };
+    });
+  };
+
+  const reorderBulletNotes = (
+    block: BulletsBlock,
+    itemId: string,
+    fromIndex: number,
+    toIndex: number,
+  ) => {
+    if (fromIndex === toIndex) return;
+    updateBlockAnywhere(block.id, (current) => {
+      const bullets = current as BulletsBlock;
+      return {
+        items: bullets.items.map((item) => {
+          if (item.id !== itemId) return item;
+          if (fromIndex < 0 || fromIndex >= item.notes.length) return item;
+          const target = Math.max(
+            0,
+            Math.min(toIndex, item.notes.length - 1),
+          );
+          if (target === fromIndex) return item;
+          const notes = [...item.notes];
+          const noteAligns = item.notes.map((note, index) => [
+            ...(item.noteAligns?.[index] ??
+              Array.from(
+                { length: note.split("\n").length },
+                () => "left" as LineAlign,
+              )),
+          ]);
+          const [movedNote] = notes.splice(fromIndex, 1);
+          notes.splice(target, 0, movedNote);
+          const [movedAligns] = noteAligns.splice(fromIndex, 1);
+          noteAligns.splice(target, 0, movedAligns);
+          return { ...item, notes, noteAligns };
+        }),
+      };
+    });
+  };
+
   const moveBulletNote = (
     block: BulletsBlock,
     itemId: string,
@@ -2204,30 +2371,562 @@ export function Editor({
   ) => {
     const target = noteIndex + direction;
     if (target < 0) return;
-    updateBlockAnywhere(block.id, (current) => {
-      const bullets = current as BulletsBlock;
-      return {
-        items: bullets.items.map((item) => {
-          if (item.id !== itemId) return item;
-          if (target >= item.notes.length) return item;
-          const notes = [...item.notes];
-          [notes[noteIndex], notes[target]] = [notes[target], notes[noteIndex]];
-          const noteAligns = item.notes.map((note, index) => [
-            ...(item.noteAligns?.[index] ??
-              Array.from(
-                { length: note.split("\n").length },
-                () => "left" as LineAlign,
-              )),
-          ]);
-          [noteAligns[noteIndex], noteAligns[target]] = [
-            noteAligns[target],
-            noteAligns[noteIndex],
-          ];
-          return { ...item, notes, noteAligns };
-        }),
-      };
-    });
+    const item = block.items.find((entry) => entry.id === itemId);
+    if (!item || target >= item.notes.length) return;
+    reorderBulletNotes(block, itemId, noteIndex, target);
   };
+
+  const captureBulletFlip = () => {
+    const form = formRef.current;
+    if (!form) return;
+    const formRect = form.getBoundingClientRect();
+    const map = new Map<string, number>();
+    for (const element of form.querySelectorAll<HTMLElement>("[data-bullet-flip]")) {
+      element.getAnimations?.().forEach((animation) => animation.cancel());
+      if (element.offsetParent === null) continue;
+      const key = element.dataset.bulletFlip;
+      if (!key) continue;
+      map.set(
+        key,
+        element.getBoundingClientRect().top - formRect.top + form.scrollTop,
+      );
+    }
+    bulletFlipRef.current = map;
+  };
+
+  const computeBulletDrop = (
+    x: number,
+    y: number,
+    blockId: string,
+  ): BulletDropTarget | null => {
+    const element = document.elementFromPoint(x, y) as HTMLElement | null;
+    const target = element?.closest<HTMLElement>("[data-bullet-drop]");
+    if (!target) {
+      const form = formRef.current;
+      if (form) {
+        const rect = form.getBoundingClientRect();
+        if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
+          return bulletDropRef.current;
+        }
+      }
+      return null;
+    }
+    if (target.dataset.bulletBlock !== blockId) return null;
+    const kind = target.dataset.bulletDrop;
+    if (kind === "placeholder") {
+      return { blockId, index: Number(target.dataset.index ?? "0") };
+    }
+    if (kind === "item") {
+      const index = Number(target.dataset.index ?? "0");
+      const rect = target.getBoundingClientRect();
+      return {
+        blockId,
+        index: index + (y > rect.top + rect.height / 2 ? 1 : 0),
+      };
+    }
+    if (kind === "list") {
+      return { blockId, index: Number(target.dataset.count ?? "0") };
+    }
+    return null;
+  };
+
+  const finishBulletDrag = () => {
+    const drag = bulletDragRef.current;
+    if (bulletRafRef.current !== null) {
+      cancelAnimationFrame(bulletRafRef.current);
+      bulletRafRef.current = null;
+    }
+    if (drag) {
+      const form = formRef.current;
+      if (form?.hasPointerCapture(drag.pointerId)) {
+        try {
+          form.releasePointerCapture(drag.pointerId);
+        } catch {
+          // 指针已经释放时忽略。
+        }
+      }
+    }
+    bulletDragRef.current = null;
+    bulletDropRef.current = null;
+    setBulletDrag(null);
+    setBulletDrop(null);
+  };
+
+  const beginBulletDrag = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+    block: BulletsBlock,
+    item: BulletItem,
+    index: number,
+  ) => {
+    if (event.button !== 0) return;
+    const row = event.currentTarget.closest<HTMLElement>(".bullet-item");
+    if (!row) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const rect = row.getBoundingClientRect();
+    const grabY = event.clientY - rect.top;
+    bulletDragRef.current = {
+      blockId: block.id,
+      itemId: item.id,
+      index,
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      pointerX: event.clientX,
+      pointerY: event.clientY,
+      active: false,
+      needsHitTest: false,
+      width: rect.width,
+      grabY,
+    };
+    setBulletDrag({
+      blockId: block.id,
+      itemId: item.id,
+      text: plainText(item.text) || "空要点",
+      noteCount: item.notes.length,
+      showDot: item.showDot !== false,
+      width: rect.width,
+      x: event.clientX,
+      y: event.clientY - grabY,
+      grabY,
+      active: false,
+    });
+    setBulletDrop(null);
+  };
+
+  useEffect(() => {
+    if (!bulletDrag?.itemId) return;
+    let rafStarted = false;
+
+    const startLoop = () => {
+      if (rafStarted) return;
+      rafStarted = true;
+      const tick = () => {
+        bulletRafRef.current = null;
+        const drag = bulletDragRef.current;
+        if (!drag?.active) return;
+        const ghost = bulletGhostRef.current;
+        if (ghost) {
+          ghost.style.transform = `translate3d(${drag.pointerX}px, ${
+            drag.pointerY - drag.grabY
+          }px, 0)`;
+        }
+        const form = formRef.current;
+        if (form) {
+          const rect = form.getBoundingClientRect();
+          const before = form.scrollTop;
+          form.scrollTop += slideAutoScrollVelocity(
+            drag.pointerY,
+            rect.top,
+            rect.bottom,
+          );
+          if (form.scrollTop !== before) drag.needsHitTest = true;
+        }
+        if (drag.needsHitTest) {
+          drag.needsHitTest = false;
+          const next = computeBulletDrop(
+            drag.pointerX,
+            drag.pointerY,
+            drag.blockId,
+          );
+          if (next) {
+            if (!sameBulletDrop(next, bulletDropRef.current)) {
+              captureBulletFlip();
+              bulletDropRef.current = next;
+              setBulletDrop(next);
+            }
+          } else if (bulletDropRef.current) {
+            bulletDropRef.current = null;
+            setBulletDrop(null);
+          }
+        }
+        bulletRafRef.current = requestAnimationFrame(tick);
+      };
+      bulletRafRef.current = requestAnimationFrame(tick);
+    };
+
+    const onMove = (event: PointerEvent) => {
+      const drag = bulletDragRef.current;
+      if (!drag || event.pointerId !== drag.pointerId) return;
+      drag.pointerX = event.clientX;
+      drag.pointerY = event.clientY;
+      drag.needsHitTest = true;
+      if (!drag.active) {
+        const distance = Math.hypot(
+          event.clientX - drag.startX,
+          event.clientY - drag.startY,
+        );
+        if (distance < 6) return;
+        drag.active = true;
+        captureBulletFlip();
+        const initial: BulletDropTarget = {
+          blockId: drag.blockId,
+          index: drag.index,
+        };
+        bulletDropRef.current = initial;
+        setBulletDrop(initial);
+        setBulletDrag((previous) =>
+          previous ? { ...previous, active: true } : previous,
+        );
+        try {
+          formRef.current?.setPointerCapture?.(drag.pointerId);
+        } catch {
+          // 指针捕获不可用时仍用 window 监听。
+        }
+        startLoop();
+      }
+      event.preventDefault();
+    };
+
+    const onUp = (event: PointerEvent) => {
+      const drag = bulletDragRef.current;
+      if (!drag || event.pointerId !== drag.pointerId) return;
+      if (drag.active) {
+        const target = computeBulletDrop(
+          drag.pointerX,
+          drag.pointerY,
+          drag.blockId,
+        );
+        if (target) {
+          const block = projectRef.current.sections
+            .flatMap((section) => section.slides)
+            .flatMap((slide) => slide.blocks)
+            .find((entry) => entry.id === drag.blockId) as
+            | BulletsBlock
+            | undefined;
+          if (block) {
+            const count = block.items.length;
+            let to = target.index;
+            if (drag.index < to) to -= 1;
+            to = Math.max(0, Math.min(to, count - 1));
+            if (to !== drag.index) {
+              captureBulletFlip();
+              reorderBulletItems(block, drag.index, to);
+            }
+          }
+        }
+      }
+      finishBulletDrag();
+    };
+
+    const onCancel = (event: PointerEvent) => {
+      const drag = bulletDragRef.current;
+      if (!drag || event.pointerId !== drag.pointerId) return;
+      finishBulletDrag();
+    };
+
+    window.addEventListener("pointermove", onMove, { passive: false });
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      if (bulletRafRef.current !== null) {
+        cancelAnimationFrame(bulletRafRef.current);
+        bulletRafRef.current = null;
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bulletDrag?.itemId]);
+
+  useLayoutEffect(() => {
+    const previous = bulletFlipRef.current;
+    if (!previous) return;
+    bulletFlipRef.current = null;
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    const form = formRef.current;
+    if (!form) return;
+    const formRect = form.getBoundingClientRect();
+    for (const element of form.querySelectorAll<HTMLElement>("[data-bullet-flip]")) {
+      const key = element.dataset.bulletFlip;
+      if (!key) continue;
+      const oldTop = previous.get(key);
+      if (oldTop === undefined || element.offsetParent === null) continue;
+      const newTop =
+        element.getBoundingClientRect().top - formRect.top + form.scrollTop;
+      const delta = oldTop - newTop;
+      if (Math.abs(delta) < 0.5) continue;
+      element.animate(
+        [
+          { transform: `translateY(${delta}px)` },
+          { transform: "translateY(0)" },
+        ],
+        { duration: 220, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+      );
+    }
+  }, [bulletDrag?.active, bulletDrop, project.sections]);
+
+  const computeNoteDrop = (
+    x: number,
+    y: number,
+    blockId: string,
+    itemId: string,
+  ): NoteDropTarget | null => {
+    const element = document.elementFromPoint(x, y) as HTMLElement | null;
+    const target = element?.closest<HTMLElement>("[data-note-drop]");
+    if (!target) {
+      const form = formRef.current;
+      if (form) {
+        const rect = form.getBoundingClientRect();
+        if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
+          return noteDropRef.current;
+        }
+      }
+      return null;
+    }
+    if (
+      target.dataset.noteBlock !== blockId ||
+      target.dataset.noteItem !== itemId
+    ) {
+      return null;
+    }
+    const kind = target.dataset.noteDrop;
+    if (kind === "placeholder") {
+      return { blockId, itemId, index: Number(target.dataset.index ?? "0") };
+    }
+    if (kind === "row") {
+      const index = Number(target.dataset.index ?? "0");
+      const rect = target.getBoundingClientRect();
+      return {
+        blockId,
+        itemId,
+        index: index + (y > rect.top + rect.height / 2 ? 1 : 0),
+      };
+    }
+    if (kind === "list") {
+      return { blockId, itemId, index: Number(target.dataset.count ?? "0") };
+    }
+    return null;
+  };
+
+  const finishNoteDrag = () => {
+    const drag = noteDragRef.current;
+    if (noteRafRef.current !== null) {
+      cancelAnimationFrame(noteRafRef.current);
+      noteRafRef.current = null;
+    }
+    if (drag) {
+      const form = formRef.current;
+      if (form?.hasPointerCapture(drag.pointerId)) {
+        try {
+          form.releasePointerCapture(drag.pointerId);
+        } catch {
+          // 指针已经释放时忽略。
+        }
+      }
+    }
+    noteDragRef.current = null;
+    noteDropRef.current = null;
+    setNoteDrag(null);
+    setNoteDrop(null);
+  };
+
+  const beginNoteDrag = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+    block: BulletsBlock,
+    item: BulletItem,
+    note: string,
+    index: number,
+  ) => {
+    if (event.button !== 0) return;
+    const row = event.currentTarget.closest<HTMLElement>(".bullet-note-row");
+    if (!row) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const rect = row.getBoundingClientRect();
+    const grabY = event.clientY - rect.top;
+    noteDragRef.current = {
+      blockId: block.id,
+      itemId: item.id,
+      index,
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      pointerX: event.clientX,
+      pointerY: event.clientY,
+      active: false,
+      needsHitTest: false,
+      width: rect.width,
+      grabY,
+    };
+    setNoteDrag({
+      blockId: block.id,
+      itemId: item.id,
+      index,
+      text: plainText(note) || "空说明",
+      width: rect.width,
+      x: event.clientX,
+      y: event.clientY - grabY,
+      grabY,
+      active: false,
+    });
+    setNoteDrop(null);
+  };
+
+  useEffect(() => {
+    if (!noteDrag?.itemId) return;
+    let rafStarted = false;
+
+    const startLoop = () => {
+      if (rafStarted) return;
+      rafStarted = true;
+      const tick = () => {
+        noteRafRef.current = null;
+        const drag = noteDragRef.current;
+        if (!drag?.active) return;
+        const ghost = noteGhostRef.current;
+        if (ghost) {
+          ghost.style.transform = `translate3d(${drag.pointerX}px, ${
+            drag.pointerY - drag.grabY
+          }px, 0)`;
+        }
+        const form = formRef.current;
+        if (form) {
+          const rect = form.getBoundingClientRect();
+          const before = form.scrollTop;
+          form.scrollTop += slideAutoScrollVelocity(
+            drag.pointerY,
+            rect.top,
+            rect.bottom,
+          );
+          if (form.scrollTop !== before) drag.needsHitTest = true;
+        }
+        if (drag.needsHitTest) {
+          drag.needsHitTest = false;
+          const next = computeNoteDrop(
+            drag.pointerX,
+            drag.pointerY,
+            drag.blockId,
+            drag.itemId,
+          );
+          if (next) {
+            if (!sameNoteDrop(next, noteDropRef.current)) {
+              noteDropRef.current = next;
+              setNoteDrop(next);
+            }
+          } else if (noteDropRef.current) {
+            noteDropRef.current = null;
+            setNoteDrop(null);
+          }
+        }
+        noteRafRef.current = requestAnimationFrame(tick);
+      };
+      noteRafRef.current = requestAnimationFrame(tick);
+    };
+
+    const onMove = (event: PointerEvent) => {
+      const drag = noteDragRef.current;
+      if (!drag || event.pointerId !== drag.pointerId) return;
+      drag.pointerX = event.clientX;
+      drag.pointerY = event.clientY;
+      drag.needsHitTest = true;
+      if (!drag.active) {
+        const distance = Math.hypot(
+          event.clientX - drag.startX,
+          event.clientY - drag.startY,
+        );
+        if (distance < 6) return;
+        drag.active = true;
+        const initial: NoteDropTarget = {
+          blockId: drag.blockId,
+          itemId: drag.itemId,
+          index: drag.index,
+        };
+        noteDropRef.current = initial;
+        setNoteDrop(initial);
+        setNoteDrag((previous) =>
+          previous ? { ...previous, active: true } : previous,
+        );
+        try {
+          formRef.current?.setPointerCapture?.(drag.pointerId);
+        } catch {
+          // 指针捕获不可用时仍用 window 监听。
+        }
+        startLoop();
+      }
+      event.preventDefault();
+    };
+
+    const onUp = (event: PointerEvent) => {
+      const drag = noteDragRef.current;
+      if (!drag || event.pointerId !== drag.pointerId) return;
+      if (drag.active) {
+        const target = computeNoteDrop(
+          drag.pointerX,
+          drag.pointerY,
+          drag.blockId,
+          drag.itemId,
+        );
+        if (target) {
+          const block = projectRef.current.sections
+            .flatMap((section) => section.slides)
+            .flatMap((slide) => slide.blocks)
+            .find((entry) => entry.id === drag.blockId) as
+            | BulletsBlock
+            | undefined;
+          const item = block?.items.find((entry) => entry.id === drag.itemId);
+          if (block && item) {
+            let to = target.index;
+            if (drag.index < to) to -= 1;
+            to = Math.max(0, Math.min(to, item.notes.length - 1));
+            if (to !== drag.index) {
+              reorderBulletNotes(block, drag.itemId, drag.index, to);
+              setNoteFlash({ itemId: drag.itemId, index: to });
+              if (noteFlashTimerRef.current !== null) {
+                window.clearTimeout(noteFlashTimerRef.current);
+              }
+              noteFlashTimerRef.current = window.setTimeout(() => {
+                noteFlashTimerRef.current = null;
+                setNoteFlash(null);
+              }, 340);
+            }
+          }
+        }
+      }
+      finishNoteDrag();
+    };
+
+    const onCancel = (event: PointerEvent) => {
+      const drag = noteDragRef.current;
+      if (!drag || event.pointerId !== drag.pointerId) return;
+      finishNoteDrag();
+    };
+
+    window.addEventListener("pointermove", onMove, { passive: false });
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      if (noteRafRef.current !== null) {
+        cancelAnimationFrame(noteRafRef.current);
+        noteRafRef.current = null;
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [noteDrag?.itemId]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (bulletDragRef.current) finishBulletDrag();
+      if (noteDragRef.current) finishNoteDrag();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (noteFlashTimerRef.current !== null) {
+        window.clearTimeout(noteFlashTimerRef.current);
+      }
+    },
+    [],
+  );
 
   const removeBulletNote = (block: BulletsBlock, itemId: string, noteIndex: number) => {
     updateBlockAnywhere(block.id, (current) => {
@@ -2724,6 +3423,65 @@ export function Editor({
   const goPrev = () => goTo(order[Math.max(0, currentIndex - 1)]);
   const goNext = () => goTo(order[Math.min(order.length - 1, currentIndex + 1)]);
 
+  const stepPreviewZoom = (delta: number) =>
+    setPreviewZoom((value) =>
+      Math.max(100, Math.min(300, value + delta)),
+    );
+
+  const beginPreviewPan = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || previewZoom <= 100) return;
+    const target = event.target as HTMLElement;
+    if (target.closest(".slide-block-move.draggable")) return;
+    const element = previewZoomRef.current;
+    if (!element) return;
+    event.preventDefault();
+    previewPanRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      scrollLeft: element.scrollLeft,
+      scrollTop: element.scrollTop,
+    };
+    setPreviewPanning(true);
+    try {
+      element.setPointerCapture?.(event.pointerId);
+    } catch {
+      // 指针捕获不可用时仍用元素自己的指针事件。
+    }
+  };
+
+  const movePreviewPan = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const pan = previewPanRef.current;
+    if (!pan || event.pointerId !== pan.pointerId) return;
+    const element = previewZoomRef.current;
+    if (!element) return;
+    event.preventDefault();
+    element.scrollLeft = pan.scrollLeft - (event.clientX - pan.startX);
+    element.scrollTop = pan.scrollTop - (event.clientY - pan.startY);
+  };
+
+  const endPreviewPan = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const pan = previewPanRef.current;
+    if (!pan || event.pointerId !== pan.pointerId) return;
+    const element = previewZoomRef.current;
+    if (element?.hasPointerCapture(pan.pointerId)) {
+      try {
+        element.releasePointerCapture(pan.pointerId);
+      } catch {
+        // 指针已经释放时忽略。
+      }
+    }
+    previewPanRef.current = null;
+    setPreviewPanning(false);
+  };
+
+  useEffect(() => {
+    const element = previewZoomRef.current;
+    if (!element) return;
+    element.scrollLeft = 0;
+    element.scrollTop = 0;
+  }, [currentPage, pageKind]);
+
   const renderBlockEditor = (block: Block) => {
     if (block.kind === "bullets") {
       return (
@@ -2751,127 +3509,278 @@ export function Editor({
               />
             )}
           </div>
-          <div className="items">
-            {block.items.map((item) => (
-              <div className="bullet-item" key={item.id}>
-                <div className="item-row">
-                  <button
-                    type="button"
-                    className={`item-dot ${item.showDot === false ? "is-hidden" : ""}`}
-                    onClick={() =>
-                      updateBulletItem(block, item.id, {
-                        showDot: item.showDot === false,
-                      })
-                    }
-                    title={item.showDot === false ? "显示圆点" : "隐藏圆点"}
-                    aria-label={item.showDot === false ? "显示圆点" : "隐藏圆点"}
-                    aria-pressed={item.showDot !== false}
-                  />
-                  <RichField
-                    key={`${item.id}-text`}
-                    variant="compact"
-                    value={item.text}
-                    placeholder="输入要点内容"
-                    lineAligns={lineAlignsOf(item.text, item.aligns)}
-                    onLineAlignsChange={(next) =>
-                      updateBulletItem(block, item.id, { aligns: next })
-                    }
-                    onChange={(value) => updateBulletItem(block, item.id, { text: value })}
-                  />
-                  <button
-                    className="icon-btn item-remove"
-                    onClick={() => removeBulletItem(block, item.id)}
-                    aria-label="删除要点"
-                  >
-                    <Icon name="close" size={13} />
-                  </button>
-                </div>
-                {item.notes.length > 0 ? (
-                  <button
-                    className={`note-toggle ${openNotes.has(item.id) ? "open" : ""}`}
-                    onClick={() => toggleNotes(item.id)}
-                  >
-                    <Icon
-                      name={openNotes.has(item.id) ? "up" : "down"}
-                      size={12}
+          <div
+            className="items"
+            data-bullet-drop="list"
+            data-bullet-block={block.id}
+            data-count={block.items.length}
+          >
+            {block.items.map((item, index) => (
+              <Fragment key={item.id}>
+                {bulletDrop?.blockId === block.id &&
+                  bulletDrop.index === index && (
+                    <div
+                      className="bullet-drop-placeholder"
+                      data-bullet-drop="placeholder"
+                      data-bullet-block={block.id}
+                      data-index={index}
+                      aria-hidden="true"
                     />
-                    辅助说明 {item.notes.length}
-                  </button>
-                ) : (
-                  <button
-                    className="add-note"
-                    onClick={() => {
-                      addBulletNote(block, item.id);
-                      openNotesFor(item.id);
-                    }}
-                  >
-                    <Icon name="plus" size={12} />
-                    辅助说明
-                  </button>
-                )}
-                {openNotes.has(item.id) && item.notes.length > 0 && (
-                  <div className="bullet-notes">
-                    {item.notes.map((note, noteIndex) => (
-                      <div className="bullet-note-row" key={noteIndex}>
-                        <RichField
-                          key={`${item.id}-note-${noteIndex}`}
-                          variant="compact"
-                          value={note}
-                          placeholder="辅助说明"
-                          lineAligns={lineAlignsOf(note, item.noteAligns?.[noteIndex])}
-                          onLineAlignsChange={(next) =>
-                            updateBulletNoteAligns(block, item.id, noteIndex, next)
-                          }
-                          onChange={(value) =>
-                            updateBulletNote(block, item.id, noteIndex, value)
-                          }
-                        />
-                        {item.notes.length > 1 && (
-                          <div className="note-actions">
-                            <button
-                              className="icon-btn tiny"
-                              onClick={() =>
-                                moveBulletNote(block, item.id, noteIndex, -1)
-                              }
-                              disabled={noteIndex === 0}
-                              aria-label="上移辅助说明"
-                              title="上移辅助说明"
-                            >
-                              <Icon name="up" size={12} />
-                            </button>
-                            <button
-                              className="icon-btn tiny"
-                              onClick={() =>
-                                moveBulletNote(block, item.id, noteIndex, 1)
-                              }
-                              disabled={noteIndex === item.notes.length - 1}
-                              aria-label="下移辅助说明"
-                              title="下移辅助说明"
-                            >
-                              <Icon name="down" size={12} />
-                            </button>
-                          </div>
-                        )}
-                        <button
-                          className="icon-btn tiny"
-                          onClick={() => removeBulletNote(block, item.id, noteIndex)}
-                          aria-label="删除辅助说明"
-                        >
-                          <Icon name="close" size={12} />
-                        </button>
-                      </div>
-                    ))}
+                  )}
+                <div
+                  className={`bullet-item ${
+                    bulletDrag?.active && bulletDrag.itemId === item.id
+                      ? "is-dragging"
+                      : ""
+                  }`}
+                  data-bullet-drop="item"
+                  data-bullet-block={block.id}
+                  data-bullet-index={index}
+                  data-bullet-flip={`bullet-${item.id}`}
+                >
+                  <div className="item-row">
+                    <button
+                      type="button"
+                      className="item-grip"
+                      onPointerDown={(event) =>
+                        beginBulletDrag(event, block, item, index)
+                      }
+                      onKeyDown={(event) => {
+                        if (
+                          event.key !== "ArrowUp" &&
+                          event.key !== "ArrowDown"
+                        ) {
+                          return;
+                        }
+                        event.preventDefault();
+                        const target =
+                          index + (event.key === "ArrowUp" ? -1 : 1);
+                        if (target < 0 || target >= block.items.length) return;
+                        reorderBulletItems(block, index, target);
+                      }}
+                      aria-label="拖动要点排序，聚焦后按上下方向键换顺序"
+                      title="拖动要点排序"
+                    >
+                      <Icon name="grip" size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      className={`item-dot ${item.showDot === false ? "is-hidden" : ""}`}
+                      onClick={() =>
+                        updateBulletItem(block, item.id, {
+                          showDot: item.showDot === false,
+                        })
+                      }
+                      title={item.showDot === false ? "显示圆点" : "隐藏圆点"}
+                      aria-label={item.showDot === false ? "显示圆点" : "隐藏圆点"}
+                      aria-pressed={item.showDot !== false}
+                    />
+                    <RichField
+                      key={`${item.id}-text`}
+                      variant="compact"
+                      value={item.text}
+                      placeholder="输入要点内容"
+                      lineAligns={lineAlignsOf(item.text, item.aligns)}
+                      onLineAlignsChange={(next) =>
+                        updateBulletItem(block, item.id, { aligns: next })
+                      }
+                      onChange={(value) => updateBulletItem(block, item.id, { text: value })}
+                    />
+                    <button
+                      className="icon-btn item-remove"
+                      onClick={() => removeBulletItem(block, item.id)}
+                      aria-label="删除要点"
+                    >
+                      <Icon name="close" size={13} />
+                    </button>
+                  </div>
+                  {item.notes.length > 0 ? (
+                    <button
+                      className={`note-toggle ${openNotes.has(item.id) ? "open" : ""}`}
+                      onClick={() => toggleNotes(item.id)}
+                    >
+                      <Icon
+                        name={openNotes.has(item.id) ? "up" : "down"}
+                        size={12}
+                      />
+                      辅助说明 {item.notes.length}
+                    </button>
+                  ) : (
                     <button
                       className="add-note"
-                      onClick={() => addBulletNote(block, item.id)}
+                      onClick={() => {
+                        addBulletNote(block, item.id);
+                        openNotesFor(item.id);
+                      }}
                     >
                       <Icon name="plus" size={12} />
                       辅助说明
                     </button>
-                  </div>
-                )}
-              </div>
+                  )}
+                  {openNotes.has(item.id) && item.notes.length > 0 && (
+                    <div
+                      className="bullet-notes"
+                      data-note-drop="list"
+                      data-note-block={block.id}
+                      data-note-item={item.id}
+                      data-count={item.notes.length}
+                    >
+                      {item.notes.map((note, noteIndex) => (
+                        <Fragment key={noteIndex}>
+                          {noteDrop?.blockId === block.id &&
+                            noteDrop.itemId === item.id &&
+                            noteDrop.index === noteIndex && (
+                              <div
+                                className="note-drop-placeholder"
+                                data-note-drop="placeholder"
+                                data-note-block={block.id}
+                                data-note-item={item.id}
+                                data-index={noteIndex}
+                                aria-hidden="true"
+                              />
+                            )}
+                          <div
+                            className={`bullet-note-row ${
+                              noteDrag?.active &&
+                              noteDrag.itemId === item.id &&
+                              noteDrag.index === noteIndex
+                                ? "is-dragging"
+                                : ""
+                            } ${
+                              noteFlash?.itemId === item.id &&
+                              noteFlash.index === noteIndex
+                                ? "is-just-moved"
+                                : ""
+                            }`}
+                            data-note-drop="row"
+                            data-note-block={block.id}
+                            data-note-item={item.id}
+                            data-note-index={noteIndex}
+                          >
+                            <button
+                              type="button"
+                              className="note-grip"
+                              onPointerDown={(event) =>
+                                beginNoteDrag(
+                                  event,
+                                  block,
+                                  item,
+                                  note,
+                                  noteIndex,
+                                )
+                              }
+                              onKeyDown={(event) => {
+                                if (
+                                  event.key !== "ArrowUp" &&
+                                  event.key !== "ArrowDown"
+                                ) {
+                                  return;
+                                }
+                                event.preventDefault();
+                                const target =
+                                  noteIndex +
+                                  (event.key === "ArrowUp" ? -1 : 1);
+                                if (
+                                  target < 0 ||
+                                  target >= item.notes.length
+                                ) {
+                                  return;
+                                }
+                                reorderBulletNotes(
+                                  block,
+                                  item.id,
+                                  noteIndex,
+                                  target,
+                                );
+                              }}
+                              aria-label="拖动辅助说明排序，聚焦后按上下方向键换顺序"
+                              title="拖动辅助说明排序"
+                            >
+                              <Icon name="grip" size={11} />
+                            </button>
+                            <RichField
+                              key={`${item.id}-note-${noteIndex}`}
+                              variant="compact"
+                              value={note}
+                              placeholder="辅助说明"
+                              lineAligns={lineAlignsOf(note, item.noteAligns?.[noteIndex])}
+                              onLineAlignsChange={(next) =>
+                                updateBulletNoteAligns(block, item.id, noteIndex, next)
+                              }
+                              onChange={(value) =>
+                                updateBulletNote(block, item.id, noteIndex, value)
+                              }
+                            />
+                            {item.notes.length > 1 && (
+                              <div className="note-actions">
+                                <button
+                                  className="icon-btn tiny"
+                                  onClick={() =>
+                                    moveBulletNote(block, item.id, noteIndex, -1)
+                                  }
+                                  disabled={noteIndex === 0}
+                                  aria-label="上移辅助说明"
+                                  title="上移辅助说明"
+                                >
+                                  <Icon name="up" size={12} />
+                                </button>
+                                <button
+                                  className="icon-btn tiny"
+                                  onClick={() =>
+                                    moveBulletNote(block, item.id, noteIndex, 1)
+                                  }
+                                  disabled={noteIndex === item.notes.length - 1}
+                                  aria-label="下移辅助说明"
+                                  title="下移辅助说明"
+                                >
+                                  <Icon name="down" size={12} />
+                                </button>
+                              </div>
+                            )}
+                            <button
+                              className="icon-btn tiny"
+                              onClick={() => removeBulletNote(block, item.id, noteIndex)}
+                              aria-label="删除辅助说明"
+                            >
+                              <Icon name="close" size={12} />
+                            </button>
+                          </div>
+                        </Fragment>
+                      ))}
+                      {noteDrop?.blockId === block.id &&
+                        noteDrop.itemId === item.id &&
+                        noteDrop.index === item.notes.length && (
+                          <div
+                            className="note-drop-placeholder"
+                            data-note-drop="placeholder"
+                            data-note-block={block.id}
+                            data-note-item={item.id}
+                            data-index={item.notes.length}
+                            aria-hidden="true"
+                          />
+                        )}
+                      <button
+                        className="add-note"
+                        onClick={() => addBulletNote(block, item.id)}
+                      >
+                        <Icon name="plus" size={12} />
+                        辅助说明
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </Fragment>
             ))}
+            {bulletDrop?.blockId === block.id &&
+              bulletDrop.index === block.items.length && (
+                <div
+                  className="bullet-drop-placeholder"
+                  data-bullet-drop="placeholder"
+                  data-bullet-block={block.id}
+                  data-index={block.items.length}
+                  aria-hidden="true"
+                />
+              )}
           </div>
           <button className="add-item" onClick={() => addBulletItem(block)}>
             <Icon name="plus" size={13} />
@@ -3757,7 +4666,7 @@ export function Editor({
           </div>
         </aside>
 
-        <section className="form">
+        <section className="form" ref={formRef}>
           {pageKind === "cover" && (
             <>
               <div className="form-head">
@@ -4108,21 +5017,38 @@ export function Editor({
           </div>
 
           <div className="preview-card">
-            {isDesktop && !layoutPreview ? (
-              <PdfPreview pdf={pdf} page={pdfPage} />
-            ) : (
-              <SlidePreview
-                project={project}
-                pageKind={pageKind}
-                slide={pageKind === "content" ? selectedSlide : null}
-                page={currentPage}
-                total={total}
-                assetUrls={assetUrls}
-                onBlockMove={(blockId, offsetX, offsetY) =>
-                  updateBlockAnywhere(blockId, { offsetX, offsetY })
-                }
-              />
-            )}
+            <div
+              className={`preview-zoom ${
+                previewZoom > 100 ? "is-zoomed" : ""
+              } ${previewPanning ? "is-panning" : ""}`}
+              ref={previewZoomRef}
+              onPointerDown={beginPreviewPan}
+              onPointerMove={movePreviewPan}
+              onPointerUp={endPreviewPan}
+              onPointerCancel={endPreviewPan}
+              onDragStart={(event) => event.preventDefault()}
+            >
+              <div
+                className="preview-zoom-inner"
+                style={{ width: `${previewZoom}%` }}
+              >
+                {isDesktop && !layoutPreview ? (
+                  <PdfPreview pdf={pdf} page={pdfPage} />
+                ) : (
+                  <SlidePreview
+                    project={project}
+                    pageKind={pageKind}
+                    slide={pageKind === "content" ? selectedSlide : null}
+                    page={currentPage}
+                    total={total}
+                    assetUrls={assetUrls}
+                    onBlockMove={(blockId, offsetX, offsetY) =>
+                      updateBlockAnywhere(blockId, { offsetX, offsetY })
+                    }
+                  />
+                )}
+              </div>
+            </div>
           </div>
 
           {compileError && (
@@ -4130,23 +5056,59 @@ export function Editor({
               {compileError}
             </div>
           )}
-          <div className={`compile-status ${compileError ? "error" : ""}`}>
-            <i />
-            {compiling
-              ? "编译中"
-              : compileError
-                ? "编译失败"
-                : isDesktop && dirty
-                  ? "有改动 · 点编译"
-                  : compileMs !== null
-                    ? `已编译 · ${(compileMs / 1000).toFixed(1)}s${compileWarnings > 0 ? ` · ${compileWarnings} 处提示` : ""}`
-                    : isDesktop
-                      ? "等待编译"
-                      : "已同步"}
+          <div className="preview-tools">
+            <div className="preview-zoom-controls">
+              <button
+                className="icon-btn"
+                onClick={() => stepPreviewZoom(-25)}
+                disabled={previewZoom <= 100}
+                aria-label="缩小预览"
+                title="缩小预览"
+              >
+                <Icon name="minus" size={13} />
+              </button>
+              <span className="preview-zoom-value">{previewZoom}%</span>
+              <button
+                className="icon-btn"
+                onClick={() => stepPreviewZoom(25)}
+                disabled={previewZoom >= 300}
+                aria-label="放大预览"
+                title="放大预览"
+              >
+                <Icon name="plus" size={13} />
+              </button>
+              <button
+                className="preview-fit"
+                onClick={() => setPreviewZoom(100)}
+              >
+                适应
+              </button>
+            </div>
+            <div className={`compile-status ${compileError ? "error" : ""}`}>
+              <i />
+              {compiling
+                ? "编译中"
+                : compileError
+                  ? "编译失败"
+                  : isDesktop && dirty
+                    ? "有改动 · 点编译"
+                    : compileMs !== null
+                      ? `已编译 · ${(compileMs / 1000).toFixed(1)}s${compileWarnings > 0 ? ` · ${compileWarnings} 处提示` : ""}`
+                      : isDesktop
+                        ? "等待编译"
+                        : "已同步"}
+            </div>
           </div>
           <div className={`progress-track ${compiling ? "active" : ""}`}>
             <span />
           </div>
+          {pageKind === "content" && selectedSlide && (
+            <PageBlocksPanel
+              slide={selectedSlide}
+              assetUrls={assetUrls}
+              onMoveBlock={moveBlockTo}
+            />
+          )}
         </aside>
       </div>
 
@@ -4253,6 +5215,42 @@ export function Editor({
             }}
           >
             {blockDrag.title}
+          </div>,
+          document.body,
+        )}
+
+      {bulletDrag?.active &&
+        createPortal(
+          <div
+            ref={bulletGhostRef}
+            className="bullet-drag-ghost"
+            style={{
+              width: bulletDrag.width,
+              transform: `translate3d(${bulletDrag.x}px, ${bulletDrag.y}px, 0)`,
+            }}
+          >
+            {bulletDrag.showDot && <i className="bullet-drag-dot" />}
+            <span className="bullet-drag-text">{bulletDrag.text}</span>
+            {bulletDrag.noteCount > 0 && (
+              <span className="bullet-drag-count">
+                {bulletDrag.noteCount} 条辅助说明
+              </span>
+            )}
+          </div>,
+          document.body,
+        )}
+
+      {noteDrag?.active &&
+        createPortal(
+          <div
+            ref={noteGhostRef}
+            className="note-drag-ghost"
+            style={{
+              width: noteDrag.width,
+              transform: `translate3d(${noteDrag.x}px, ${noteDrag.y}px, 0)`,
+            }}
+          >
+            {noteDrag.text}
           </div>,
           document.body,
         )}

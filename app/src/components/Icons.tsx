@@ -25,7 +25,8 @@ export type IconName =
   | "edit"
   | "center"
   | "grid"
-  | "grip";
+  | "grip"
+  | "minus";
 
 const paths: Record<IconName, ReactElement> = {
   back: <path d="M15 18l-6-6 6-6" />,
@@ -142,6 +143,7 @@ const paths: Record<IconName, ReactElement> = {
       <circle cx="15" cy="18" r="1" fill="currentColor" stroke="none" />
     </>
   ),
+  minus: <path d="M5 12h14" />,
 };
 
 export function Icon({
