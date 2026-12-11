@@ -1944,7 +1944,7 @@ export function Editor({
       pointerY: event.clientY,
       active: false,
       needsHitTest: false,
-      width: rect.width,
+      width: Math.min(rect.width, 280),
       scroll,
     };
     setSectionDrag({
@@ -1953,7 +1953,7 @@ export function Editor({
       count: section.slides.length,
       index,
       list,
-      width: rect.width,
+      width: Math.min(rect.width, 280),
       x: event.clientX + 10,
       y: event.clientY + 10,
       active: false,
