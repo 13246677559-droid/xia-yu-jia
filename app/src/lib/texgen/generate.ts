@@ -300,11 +300,13 @@ function tableBlockTex(block: TableBlock, path: string): string | null {
   const cellTex = (
     cell: NonNullable<(typeof tableLayout)[number][number]>,
     rowIndex: number,
+    prefix = "",
   ): string => {
     let content = tableCellTex(
       cell.text,
       rowIndex === 0 ? `${path} 的表头` : `${path} 的表格单元格`,
     );
+    if (prefix) content = `${prefix}${content}`;
     if (rowIndex === 0) {
       content = `\\xyjth{${content}}`;
     } else if (block.firstColumnHeader && cell.column === 0) {
@@ -345,10 +347,13 @@ function tableBlockTex(block: TableBlock, path: string): string | null {
         column += 1;
         continue;
       }
-      let content = cellTex(cell, rowIndex);
-      if (first && height > 0) {
-        content = `\\rule{0pt}{${numberText(height)}cm}${content}`;
-      }
+      const content = cellTex(
+        cell,
+        rowIndex,
+        first && height > 0
+          ? `\\rule{0pt}{${numberText(height)}cm}`
+          : "",
+      );
       first = false;
       parts.push(content);
       column += cell.colSpan;
