@@ -1237,6 +1237,21 @@ export function Editor({
     pane: number;
     index: number;
   } | null>(null);
+  const [sectionDrag, setSectionDrag] = useState<{
+    id: string;
+    title: string;
+    count: number;
+    index: number;
+    list: "rail" | "toc";
+    width: number;
+    x: number;
+    y: number;
+    active: boolean;
+  } | null>(null);
+  const [sectionDrop, setSectionDrop] = useState<{
+    list: "rail" | "toc";
+    index: number;
+  } | null>(null);
   const [bulletDrag, setBulletDrag] = useState<BulletDragState | null>(null);
   const [bulletDrop, setBulletDrop] = useState<BulletDropTarget | null>(null);
   const [noteDrag, setNoteDrag] = useState<NoteDragState | null>(null);
@@ -1326,6 +1341,28 @@ export function Editor({
   const noteGhostRef = useRef<HTMLDivElement>(null);
   const noteRafRef = useRef<number | null>(null);
   const noteFlashTimerRef = useRef<number | null>(null);
+  const sectionDragRef = useRef<{
+    id: string;
+    title: string;
+    count: number;
+    index: number;
+    list: "rail" | "toc";
+    pointerId: number;
+    startX: number;
+    startY: number;
+    pointerX: number;
+    pointerY: number;
+    active: boolean;
+    needsHitTest: boolean;
+    width: number;
+    scroll: HTMLElement | null;
+  } | null>(null);
+  const sectionDropRef = useRef<{
+    list: "rail" | "toc";
+    index: number;
+  } | null>(null);
+  const sectionGhostRef = useRef<HTMLDivElement>(null);
+  const sectionRafRef = useRef<number | null>(null);
   const previewZoomRef = useRef<HTMLDivElement>(null);
   const previewPanRef = useRef<{
     pointerId: number;
@@ -1817,6 +1854,238 @@ export function Editor({
     setSelectedId(slideId);
     setSelectedSectionId(targetSectionId);
   };
+
+  const moveSection = (sectionId: string, insertIndex: number) => {
+    const current = projectRef.current;
+    const from = current.sections.findIndex((section) => section.id === sectionId);
+    if (from < 0) return;
+    let to = insertIndex;
+    if (from < to) to -= 1;
+    to = Math.max(0, Math.min(to, current.sections.length - 1));
+    if (to === from) return;
+    const sections = [...current.sections];
+    const [moved] = sections.splice(from, 1);
+    sections.splice(to, 0, moved);
+    applyProject({ ...current, sections });
+  };
+
+  const computeSectionDrop = (
+    x: number,
+    y: number,
+    list: "rail" | "toc",
+    scroll: HTMLElement | null,
+  ): { list: "rail" | "toc"; index: number } | null => {
+    const element = document.elementFromPoint(x, y) as HTMLElement | null;
+    const target = element?.closest<HTMLElement>("[data-section-drop]");
+    if (!target) {
+      if (scroll) {
+        const rect = scroll.getBoundingClientRect();
+        if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
+          return sectionDropRef.current;
+        }
+      }
+      return null;
+    }
+    if (target.dataset.sectionList !== list) return null;
+    const index = Number(target.dataset.sectionIndex ?? "0");
+    const rect = target.getBoundingClientRect();
+    return {
+      list,
+      index: index + (y > rect.top + rect.height / 2 ? 1 : 0),
+    };
+  };
+
+  const finishSectionDrag = () => {
+    const drag = sectionDragRef.current;
+    if (sectionRafRef.current !== null) {
+      cancelAnimationFrame(sectionRafRef.current);
+      sectionRafRef.current = null;
+    }
+    if (drag) {
+      const scroll = drag.scroll;
+      if (scroll?.hasPointerCapture(drag.pointerId)) {
+        try {
+          scroll.releasePointerCapture(drag.pointerId);
+        } catch {
+          // 指针已经释放时忽略。
+        }
+      }
+    }
+    sectionDragRef.current = null;
+    sectionDropRef.current = null;
+    setSectionDrag(null);
+    setSectionDrop(null);
+  };
+
+  const beginSectionDrag = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+    section: Section,
+    index: number,
+    list: "rail" | "toc",
+    scroll: HTMLElement | null,
+  ) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const row =
+      event.currentTarget.closest<HTMLElement>("[data-section-index]") ??
+      event.currentTarget;
+    const rect = row.getBoundingClientRect();
+    sectionDragRef.current = {
+      id: section.id,
+      title: plainText(section.title) || "未命名章节",
+      count: section.slides.length,
+      index,
+      list,
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      pointerX: event.clientX,
+      pointerY: event.clientY,
+      active: false,
+      needsHitTest: false,
+      width: rect.width,
+      scroll,
+    };
+    setSectionDrag({
+      id: section.id,
+      title: plainText(section.title) || "未命名章节",
+      count: section.slides.length,
+      index,
+      list,
+      width: rect.width,
+      x: event.clientX + 10,
+      y: event.clientY + 10,
+      active: false,
+    });
+    setSectionDrop(null);
+  };
+
+  useEffect(() => {
+    if (!sectionDrag?.id) return;
+    let rafStarted = false;
+
+    const startLoop = () => {
+      if (rafStarted) return;
+      rafStarted = true;
+      const tick = () => {
+        sectionRafRef.current = null;
+        const drag = sectionDragRef.current;
+        if (!drag?.active) return;
+        const ghost = sectionGhostRef.current;
+        if (ghost) {
+          ghost.style.transform = `translate3d(${drag.pointerX + 10}px, ${
+            drag.pointerY + 10
+          }px, 0)`;
+        }
+        const scroll = drag.scroll;
+        if (scroll) {
+          const rect = scroll.getBoundingClientRect();
+          const before = scroll.scrollTop;
+          scroll.scrollTop += slideAutoScrollVelocity(
+            drag.pointerY,
+            rect.top,
+            rect.bottom,
+          );
+          if (scroll.scrollTop !== before) drag.needsHitTest = true;
+        }
+        if (drag.needsHitTest) {
+          drag.needsHitTest = false;
+          const next = computeSectionDrop(
+            drag.pointerX,
+            drag.pointerY,
+            drag.list,
+            drag.scroll,
+          );
+          if (next) {
+            if (
+              !sectionDropRef.current ||
+              sectionDropRef.current.list !== next.list ||
+              sectionDropRef.current.index !== next.index
+            ) {
+              sectionDropRef.current = next;
+              setSectionDrop(next);
+            }
+          } else if (sectionDropRef.current) {
+            sectionDropRef.current = null;
+            setSectionDrop(null);
+          }
+        }
+        sectionRafRef.current = requestAnimationFrame(tick);
+      };
+      sectionRafRef.current = requestAnimationFrame(tick);
+    };
+
+    const onMove = (event: PointerEvent) => {
+      const drag = sectionDragRef.current;
+      if (!drag || event.pointerId !== drag.pointerId) return;
+      drag.pointerX = event.clientX;
+      drag.pointerY = event.clientY;
+      drag.needsHitTest = true;
+      if (!drag.active) {
+        const distance = Math.hypot(
+          event.clientX - drag.startX,
+          event.clientY - drag.startY,
+        );
+        if (distance < 6) return;
+        drag.active = true;
+        const initial = { list: drag.list, index: drag.index };
+        sectionDropRef.current = initial;
+        setSectionDrop(initial);
+        setSectionDrag((previous) =>
+          previous ? { ...previous, active: true } : previous,
+        );
+        try {
+          drag.scroll?.setPointerCapture?.(drag.pointerId);
+        } catch {
+          // 指针捕获不可用时仍用 window 监听。
+        }
+        startLoop();
+      }
+      event.preventDefault();
+    };
+
+    const onUp = (event: PointerEvent) => {
+      const drag = sectionDragRef.current;
+      if (!drag || event.pointerId !== drag.pointerId) return;
+      if (drag.active) {
+        const target = computeSectionDrop(
+          drag.pointerX,
+          drag.pointerY,
+          drag.list,
+          drag.scroll,
+        );
+        if (target) moveSection(drag.id, target.index);
+      }
+      finishSectionDrag();
+    };
+
+    const onCancel = (event: PointerEvent) => {
+      const drag = sectionDragRef.current;
+      if (!drag || event.pointerId !== drag.pointerId) return;
+      finishSectionDrag();
+    };
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") finishSectionDrag();
+    };
+
+    window.addEventListener("pointermove", onMove, { passive: false });
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("keydown", onKeyDown);
+      if (sectionRafRef.current !== null) {
+        cancelAnimationFrame(sectionRafRef.current);
+        sectionRafRef.current = null;
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sectionDrag?.id, sectionDrag?.list]);
 
   const captureSlideFlip = () => {
     const rail = railRef.current;
@@ -4919,11 +5188,29 @@ export function Editor({
             className={`rail-sections ${slideDrag?.active ? "slide-dragging" : ""}`}
             ref={railRef}
           >
-            {project.sections.map((section) => (
-              <div
-                className={`rail-section ${selectedSectionId === section.id ? "selected" : ""}`}
-                key={section.id}
-              >
+            {project.sections.map((section, sectionIndex) => (
+              <Fragment key={section.id}>
+                {sectionDrop?.list === "rail" &&
+                  sectionDrop.index === sectionIndex && (
+                    <div
+                      className="section-drop-placeholder"
+                      aria-hidden="true"
+                    />
+                  )}
+                <div
+                  className={`rail-section ${
+                    selectedSectionId === section.id ? "selected" : ""
+                  } ${
+                    sectionDrag?.active &&
+                    sectionDrag.list === "rail" &&
+                    sectionDrag.id === section.id
+                      ? "is-dragging"
+                      : ""
+                  }`}
+                  data-section-drop
+                  data-section-index={sectionIndex}
+                  data-section-list="rail"
+                >
                 <div
                   className={`rail-section-title ${
                     slideDrag?.active &&
@@ -4937,6 +5224,23 @@ export function Editor({
                   data-slide-count={section.slides.length}
                   data-flip-key={`section-${section.id}`}
                 >
+                  <button
+                    type="button"
+                    className="section-grip"
+                    onPointerDown={(event) =>
+                      beginSectionDrag(
+                        event,
+                        section,
+                        sectionIndex,
+                        "rail",
+                        railRef.current,
+                      )
+                    }
+                    aria-label="拖动章节，全部页面一起移动"
+                    title="拖动章节，全部页面一起移动"
+                  >
+                    <Icon name="grip" size={11} />
+                  </button>
                   <button
                     className="rail-section-name"
                     onClick={() => handleSectionClick(section)}
@@ -5010,7 +5314,12 @@ export function Editor({
                     />
                   )}
               </div>
+              </Fragment>
             ))}
+            {sectionDrop?.list === "rail" &&
+              sectionDrop.index === project.sections.length && (
+                <div className="section-drop-placeholder" aria-hidden="true" />
+              )}
           </div>
 
           <button
@@ -5135,26 +5444,86 @@ export function Editor({
               <label className="field-label">章节</label>
               <div className="toc-edit-list">
                 {project.sections.map((section, index) => (
-                  <div className="toc-edit-item" key={section.id}>
-                    <span className="toc-edit-index">{index + 1}</span>
-                    <span className="toc-edit-name">{section.title}</span>
-                    <span className="toc-edit-count">{section.slides.length} 页</span>
-                    <button
-                      className="icon-btn tiny"
-                      onClick={() => openRenameChapter(section)}
-                      aria-label="重命名章节"
+                  <Fragment key={section.id}>
+                    {sectionDrop?.list === "toc" &&
+                      sectionDrop.index === index && (
+                        <div
+                          className="section-drop-placeholder"
+                          aria-hidden="true"
+                        />
+                      )}
+                    <div
+                      className={`toc-edit-item ${
+                        sectionDrag?.active &&
+                        sectionDrag.list === "toc" &&
+                        sectionDrag.id === section.id
+                          ? "is-dragging"
+                          : ""
+                      }`}
+                      data-section-drop
+                      data-section-index={index}
+                      data-section-list="toc"
                     >
-                      <Icon name="edit" size={13} />
-                    </button>
-                    <button
-                      className="icon-btn tiny"
-                      onClick={() => deleteSection(section.id)}
-                      aria-label="删除章节"
-                    >
-                      <Icon name="trash" size={13} />
-                    </button>
-                  </div>
+                      <button
+                        type="button"
+                        className="section-grip"
+                        onPointerDown={(event) =>
+                          beginSectionDrag(
+                            event,
+                            section,
+                            index,
+                            "toc",
+                            formRef.current,
+                          )
+                        }
+                        aria-label="拖动章节，全部页面一起移动"
+                        title="拖动章节，全部页面一起移动"
+                      >
+                        <Icon name="grip" size={12} />
+                      </button>
+                      <div className="toc-edit-thumb">
+                        {section.slides[0] ? (
+                          <SlidePreview
+                            project={project}
+                            pageKind="content"
+                            slide={section.slides[0]}
+                            page={pageMap.get(section.slides[0].id) ?? 1}
+                            total={total}
+                            assetUrls={assetUrls}
+                          />
+                        ) : (
+                          <span>空</span>
+                        )}
+                      </div>
+                      <span className="toc-edit-index">{index + 1}</span>
+                      <span className="toc-edit-name">{section.title}</span>
+                      <span className="toc-edit-count">
+                        {section.slides.length} 页
+                      </span>
+                      <button
+                        className="icon-btn tiny"
+                        onClick={() => openRenameChapter(section)}
+                        aria-label="重命名章节"
+                      >
+                        <Icon name="edit" size={13} />
+                      </button>
+                      <button
+                        className="icon-btn tiny"
+                        onClick={() => deleteSection(section.id)}
+                        aria-label="删除章节"
+                      >
+                        <Icon name="trash" size={13} />
+                      </button>
+                    </div>
+                  </Fragment>
                 ))}
+                {sectionDrop?.list === "toc" &&
+                  sectionDrop.index === project.sections.length && (
+                    <div
+                      className="section-drop-placeholder"
+                      aria-hidden="true"
+                    />
+                  )}
               </div>
               <button className="add-item" onClick={openAddChapter}>
                 <Icon name="plus" size={13} />
@@ -5622,6 +5991,23 @@ export function Editor({
             }}
           >
             {noteDrag.text}
+          </div>,
+          document.body,
+        )}
+
+      {sectionDrag?.active &&
+        createPortal(
+          <div
+            ref={sectionGhostRef}
+            className="section-drag-ghost"
+            style={{
+              width: sectionDrag.width,
+              transform: `translate3d(${sectionDrag.x}px, ${sectionDrag.y}px, 0)`,
+            }}
+          >
+            <Icon name="grip" size={12} />
+            <span>{sectionDrag.title}</span>
+            <span>{sectionDrag.count} 页</span>
           </div>,
           document.body,
         )}

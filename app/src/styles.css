@@ -2563,6 +2563,80 @@ p {
   color: var(--muted);
 }
 
+.section-grip {
+  flex: none;
+  width: 16px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--faint);
+  cursor: grab;
+  opacity: 0.45;
+  touch-action: none;
+}
+
+.section-grip:hover,
+.rail-section-title:hover .section-grip,
+.toc-edit-item:hover .section-grip {
+  opacity: 1;
+  background: var(--soft);
+}
+
+.section-grip:active {
+  cursor: grabbing;
+}
+
+.rail-section.is-dragging,
+.toc-edit-item.is-dragging {
+  opacity: 0.4;
+}
+
+.section-drop-placeholder {
+  height: 30px;
+  margin: 3px 0;
+  border: 2px dashed var(--primary);
+  border-radius: 7px;
+  background: var(--soft);
+  animation: bullet-gap-in 160ms cubic-bezier(0.34, 1.4, 0.64, 1);
+}
+
+.section-drag-ghost {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 1005;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 10px;
+  border: 1px solid var(--primary);
+  border-radius: 7px;
+  background: #fff;
+  color: var(--text);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.2);
+  pointer-events: none;
+  transform-origin: top left;
+  will-change: transform;
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.section-drag-ghost span:first-of-type {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+
+.section-drag-ghost span:last-of-type {
+  color: var(--muted);
+}
+
 .icon-btn.tiny {
   width: 22px;
   height: 22px;
@@ -2686,12 +2760,31 @@ p {
 .toc-edit-item {
   display: flex;
   align-items: center;
-  gap: 10px;
-  height: 40px;
-  padding: 0 12px;
+  gap: 8px;
+  min-height: 52px;
+  padding: 6px 10px;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--surface-2);
+}
+
+.toc-edit-thumb {
+  flex: none;
+  width: 72px;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: #fff;
+}
+
+.toc-edit-thumb span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  color: var(--faint);
+  font-size: 10px;
 }
 
 .toc-edit-index {
