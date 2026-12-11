@@ -2,6 +2,7 @@ import type {
   CellAlign,
   CoverFieldSize,
   SlideLayout,
+  TableMerge,
   TablePlacement,
   TextBlockKind,
   ThemeId,
@@ -137,6 +138,9 @@ export interface MdTableBlock {
   placement: TablePlacement;
   firstColumnHeader: boolean;
   scale: number;
+  merges?: TableMerge[];
+  colWidths?: number[];
+  rowHeights?: number[];
   line: number;
 }
 

@@ -15,6 +15,12 @@ import type {
 import { hasVisibleRich, plainText, stripCaptionNumber } from "../text";
 import { parseRich, splitRichLines } from "../richtext";
 import { orderedBlocks, paneBlocks } from "../layout";
+import {
+  layoutTable,
+  normalizeColumnWeights,
+  normalizeRowHeights,
+  tableGrid,
+} from "../tableModel";
 import { endingDate, endingPresenter, endingTitle } from "../ending";
 import {
   escapeTex,
@@ -254,27 +260,109 @@ function tableBlockTex(block: TableBlock, path: string): string | null {
   if (aligns.length !== block.header.length) {
     fail(`${path} 的列对齐数量与表头不一致`);
   }
-  const columns = aligns
-    .map((align) => (align === "left" ? "l" : align === "right" ? "r" : "c"))
-    .join("");
-  const header = block.header
-    .map((cell) => `\\xyjth{${tableCellTex(cell, `${path} 的表头`)}}`)
-    .join(" & ");
-  const rows = block.rows
-    .map((row) =>
-      row
-        .map((cell, columnIndex) =>
-          block.firstColumnHeader && columnIndex === 0
-            ? `\\xyjrowhead{${tableCellTex(cell, `${path} 的行标题`)}}`
-            : tableCellTex(cell, `${path} 的表格单元格`),
-        )
-        .join(" & "),
+  const grid = tableGrid(block.header, block.rows);
+  const tableLayout = layoutTable(grid, block.merges);
+  const weights = normalizeColumnWeights(grid, block.merges, block.colWidths);
+  const heights = normalizeRowHeights(
+    block.rowHeights,
+    grid.length,
+  );
+  const columns = block.header.length;
+  const integerWeights = weights.map((weight) =>
+    Math.max(1, Math.round(weight * 1000)),
+  );
+  const weightSum = integerWeights.reduce((sum, value) => sum + value, 0);
+  if (integerWeights.length > 0 && weightSum !== 1000) {
+    const last = integerWeights.length - 1;
+    integerWeights[last] = Math.max(
+      1,
+      integerWeights[last] + 1000 - weightSum,
+    );
+  }
+  const alignCommand = (align: (typeof aligns)[number]): string =>
+    align === "left"
+      ? "raggedright"
+      : align === "right"
+        ? "raggedleft"
+        : "centering";
+  const columnWidth = (weight: number): string =>
+    `\\dimexpr(\\xyjtablefit-${2 * columns}\\tabcolsep)/1000*${weight}\\relax`;
+  const columnSpec = aligns
+    .map(
+      (align, index) =>
+        `>{\\${alignCommand(align)}\\arraybackslash}m{${columnWidth(
+          integerWeights[index] ?? 1,
+        )}}`,
     )
-    .map((row) => `    ${row} \\\\`)
+    .join("");
+  const mergedWidth = (weight: number, span: number): string =>
+    `\\dimexpr(\\xyjtablefit-${2 * columns}\\tabcolsep)/1000*${weight}+${2 * (span - 1)}\\tabcolsep\\relax`;
+  const cellTex = (
+    cell: NonNullable<(typeof tableLayout)[number][number]>,
+    rowIndex: number,
+  ): string => {
+    let content = tableCellTex(
+      cell.text,
+      rowIndex === 0 ? `${path} 的表头` : `${path} 的表格单元格`,
+    );
+    if (rowIndex === 0) {
+      content = `\\xyjth{${content}}`;
+    } else if (block.firstColumnHeader && cell.column === 0) {
+      content = `\\xyjrowhead{${content}}`;
+    }
+    if (cell.rowSpan > 1) {
+      content = `\\multirow{${cell.rowSpan}}{=}{${content}}`;
+    }
+    if (cell.colSpan > 1) {
+      const weight = integerWeights
+        .slice(cell.column, cell.column + cell.colSpan)
+        .reduce((sum, value) => sum + value, 0);
+      content = `\\multicolumn{${cell.colSpan}}{>{\\${alignCommand(
+        aligns[cell.column] ?? "center",
+      )}\\arraybackslash}m{${mergedWidth(
+        weight,
+        cell.colSpan,
+      )}}}{${content}}`;
+    }
+    return content;
+  };
+  const rowTex = (rowIndex: number): string => {
+    const row = tableLayout[rowIndex] ?? [];
+    const height =
+      heights[rowIndex] > 0 ? heights[rowIndex] * 0.0125 : 0;
+    const parts: string[] = [];
+    let first = true;
+    let column = 0;
+    while (column < columns) {
+      const cell = row[column];
+      if (!cell) {
+        parts.push(
+          first && height > 0
+            ? `\\rule{0pt}{${numberText(height)}cm}`
+            : "",
+        );
+        first = false;
+        column += 1;
+        continue;
+      }
+      let content = cellTex(cell, rowIndex);
+      if (first && height > 0) {
+        content = `\\rule{0pt}{${numberText(height)}cm}${content}`;
+      }
+      first = false;
+      parts.push(content);
+      column += cell.colSpan;
+    }
+    return `    ${parts.join(" & ")} \\\\`;
+  };
+  const header = rowTex(0);
+  const rows = tableLayout
+    .slice(1)
+    .map((_, index) => rowTex(index + 1))
     .join("\n");
-  const tabular = `\\begin{tabular}{${columns}}
+  const tabular = `\\begin{tabular}{${columnSpec}}
     \\toprule
-    ${header} \\\\
+${header}
     \\midrule[0.25pt]
 ${rows}
     \\bottomrule

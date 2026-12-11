@@ -112,6 +112,9 @@ export function buildProjectFromDeck(deck: MdDeck): BuiltImport {
               placement: spec.placement,
               firstColumnHeader: spec.firstColumnHeader,
               scale: spec.scale,
+              merges: spec.merges,
+              colWidths: spec.colWidths,
+              rowHeights: spec.rowHeights,
             });
             block.offsetX = spec.offsetX ?? 0;
             block.offsetY = spec.offsetY ?? 0;

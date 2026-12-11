@@ -99,6 +99,13 @@ export interface FigureBlock {
 export type CellAlign = "left" | "center" | "right";
 export type TablePlacement = "left" | "center" | "right";
 
+export interface TableMerge {
+  row: number;
+  column: number;
+  rowSpan: number;
+  colSpan: number;
+}
+
 export interface TableBlock {
   id: string;
   kind: "table";
@@ -113,6 +120,9 @@ export interface TableBlock {
   scale: number;
   offsetX: number;
   offsetY: number;
+  colWidths?: number[];
+  rowHeights?: number[];
+  merges?: TableMerge[];
 }
 
 export type Block =

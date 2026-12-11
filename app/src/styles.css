@@ -2407,10 +2407,75 @@ p {
 }
 
 .slide-table {
+  width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
   font-size: 20px;
   line-height: 30px;
   background: #fff;
+}
+
+.slide-table th,
+.slide-table td {
+  position: relative;
+}
+
+.table-col-handle {
+  position: absolute;
+  top: 0;
+  right: -7px;
+  z-index: 4;
+  width: 14px;
+  height: 100%;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.table-col-handle::after {
+  content: "";
+  position: absolute;
+  top: 18%;
+  bottom: 18%;
+  left: 50%;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--primary);
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.slide-table th:hover > .table-col-handle::after,
+.table-col-handle:hover::after {
+  opacity: 0.55;
+}
+
+.table-row-handle {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -4px;
+  z-index: 4;
+  height: 9px;
+  cursor: row-resize;
+  touch-action: none;
+}
+
+.table-row-handle::after {
+  content: "";
+  position: absolute;
+  left: 12%;
+  right: 12%;
+  top: 4px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--primary);
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.slide-table tr:hover .table-row-handle::after,
+.table-row-handle:hover::after {
+  opacity: 0.5;
 }
 
 .slide-table th,
@@ -3005,8 +3070,14 @@ p {
 }
 
 .table-grid {
+  table-layout: fixed;
   border-collapse: collapse;
   width: 100%;
+}
+
+.table-grid th.active,
+.table-grid td.active {
+  box-shadow: inset 0 0 0 2px var(--primary);
 }
 
 .table-grid th,
@@ -3079,9 +3150,77 @@ p {
   margin-top: 4px;
 }
 
+.table-tools .mini-btn:disabled {
+  color: var(--faint);
+  border-color: var(--border);
+  cursor: default;
+}
+
+.table-size-details {
+  margin-top: 8px;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+
+.table-size-details summary {
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.table-size-block {
+  margin-top: 8px;
+}
+
+.table-size-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 5px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.table-size-values {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 10px;
+}
+
+.table-size-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.table-size-field input {
+  width: 54px;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: #fff;
+  color: var(--text);
+  font-size: 11px;
+  outline: none;
+}
+
+.table-size-field input:focus {
+  border-color: var(--primary);
+}
+
+.paste-hint {
+  margin: 0 0 8px;
+  font-size: 11px;
+  line-height: 18px;
+  color: var(--muted);
+}
+
 .paste-area {
   width: 100%;
-  min-height: 180px;
+  min-height: 150px;
   border: 1px solid var(--border-strong);
   border-radius: 8px;
   padding: 12px;
@@ -3090,6 +3229,28 @@ p {
   resize: vertical;
   outline: none;
   font-family: inherit;
+}
+
+.paste-preview {
+  max-height: 240px;
+  margin-top: 10px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #fff;
+}
+
+.paste-preview table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.paste-preview td {
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  vertical-align: top;
 }
 
 .block-label-input {
@@ -3713,6 +3874,8 @@ p {
 .slide-table th,
 .slide-table td {
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
   vertical-align: middle;
 }
 

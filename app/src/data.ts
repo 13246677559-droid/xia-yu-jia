@@ -129,6 +129,9 @@ export function makeTableBlock(
     scale: input.scale ?? 1,
     offsetX: input.offsetX ?? 0,
     offsetY: input.offsetY ?? 0,
+    ...(input.merges ? { merges: input.merges } : {}),
+    ...(input.colWidths ? { colWidths: input.colWidths } : {}),
+    ...(input.rowHeights ? { rowHeights: input.rowHeights } : {}),
   };
 }
 

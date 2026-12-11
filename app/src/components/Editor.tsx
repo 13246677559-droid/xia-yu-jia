@@ -48,6 +48,25 @@ import {
 } from "../data";
 import { blockHasVisibleContent, plainText } from "../lib/text";
 import { parseRich, splitRichLines, type RichMark } from "../lib/richtext";
+import { parsePastedTable } from "../lib/tablePaste";
+import {
+  adjustColumnWidths,
+  adjustRowHeights,
+  clampHeaderMerges,
+  deleteColumn,
+  deleteRow,
+  insertColumn,
+  insertRow,
+  layoutTable,
+  mergeDown,
+  mergeRight,
+  normalizeColumnWeights,
+  normalizeRowHeights,
+  splitTableGrid,
+  tableColumnCount,
+  tableGrid,
+  unmergeAt,
+} from "../lib/tableModel";
 import { exportPptx } from "../lib/pptx";
 import { makeEdgePresentationPdf } from "../lib/pdfCompat";
 import {
@@ -1103,16 +1122,40 @@ function lineAlignsOf(text: string, aligns?: LineAlign[]): LineAlign[] {
   );
 }
 
-function parseClipboard(text: string) {
-  const lines = text
-    .trim()
-    .split(/\r?\n/)
-    .filter((line) => line.trim().length > 0);
-  const delimiter = lines.some((line) => line.includes("\t")) ? "\t" : ",";
-  const cells = lines.map((line) =>
-    line.split(delimiter).map((cell) => cell.trim().replace(/^"(.*)"$/, "$1")),
+function TableSizeInput({
+  value,
+  min,
+  max,
+  placeholder,
+  onCommit,
+}: {
+  value: number;
+  min: number;
+  max?: number;
+  placeholder?: string;
+  onCommit: (value: number) => void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  return (
+    <input
+      type="number"
+      min={min}
+      max={max}
+      step="1"
+      placeholder={placeholder}
+      value={draft ?? (value > 0 ? String(value) : "")}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={() => {
+        if (draft === null) return;
+        const parsed = Number(draft);
+        setDraft(null);
+        if (Number.isFinite(parsed)) onCommit(parsed);
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") event.currentTarget.blur();
+      }}
+    />
   );
-  return { header: cells[0] ?? [], rows: cells.slice(1) };
 }
 
 export function Editor({
@@ -1149,18 +1192,27 @@ export function Editor({
     sectionId?: string;
     value: string;
   } | null>(null);
-  const [pasteModal, setPasteModal] = useState<{ blockId: string; value: string } | null>(null);
+  const [pasteModal, setPasteModal] = useState<{
+    blockId: string;
+    value: string;
+    html: string;
+  } | null>(null);
   const [confirmDialog, setConfirmDialog] = useState<{
     message: string;
     action: () => void;
   } | null>(null);
   const [pendingFigureId, setPendingFigureId] = useState<string | null>(null);
-  const [tableFocus, setTableFocus] = useState<{ tableId: string; column: number }>({
+  const [tableFocus, setTableFocus] = useState<{
+    tableId: string;
+    row: number;
+    column: number;
+  }>({
     tableId: "",
+    row: 0,
     column: 0,
   });
   useEffect(() => {
-    setTableFocus({ tableId: "", column: 0 });
+    setTableFocus({ tableId: "", row: 0, column: 0 });
   }, [selectedId]);
   const [slideDrag, setSlideDrag] = useState<{
     id: string;
@@ -3020,29 +3072,79 @@ export function Editor({
     });
   };
 
+  const tableStatePatch = (
+    table: TableBlock,
+    state: import("../lib/tableModel").TableState,
+    options?: {
+      insertedColAt?: number;
+      deletedColAt?: number;
+      insertedRowAt?: number;
+      deletedRowAt?: number;
+      aligns?: CellAlign[];
+    },
+  ): Partial<TableBlock> => {
+    const { header, rows } = splitTableGrid(state.rows);
+    const merges = clampHeaderMerges(state.rows, state.merges);
+    const previousColumns = table.header.length;
+    const previousRows = table.rows.length + 1;
+    const colWidths =
+      options?.insertedColAt !== undefined || options?.deletedColAt !== undefined
+        ? adjustColumnWidths(
+            table.colWidths,
+            header.length,
+            previousColumns,
+            options.insertedColAt ?? null,
+            options.deletedColAt ?? null,
+          )
+        : table.colWidths;
+    const rowHeights =
+      options?.insertedRowAt !== undefined || options?.deletedRowAt !== undefined
+        ? adjustRowHeights(
+            table.rowHeights,
+            rows.length + 1,
+            previousRows,
+            options.insertedRowAt ?? null,
+            options.deletedRowAt ?? null,
+          )
+        : table.rowHeights;
+    return {
+      header,
+      rows,
+      merges: merges.length > 0 ? merges : undefined,
+      aligns: options?.aligns ?? table.aligns,
+      colWidths,
+      rowHeights,
+    };
+  };
+
   const addTableRow = (block: TableBlock) => {
     updateBlockAnywhere(block.id, (current) => {
       const table = current as TableBlock;
-      return { rows: [...table.rows, table.header.map(() => "")] };
+      const grid = tableGrid(table.header, table.rows);
+      const state = insertRow(grid, table.merges, grid.length);
+      return tableStatePatch(table, state, { insertedRowAt: grid.length });
     });
   };
 
   const removeTableRow = (block: TableBlock, index: number) => {
     updateBlockAnywhere(block.id, (current) => {
       const table = current as TableBlock;
-      return { rows: table.rows.filter((_, i) => i !== index) };
+      const grid = tableGrid(table.header, table.rows);
+      const state = deleteRow(grid, table.merges, index + 1);
+      return tableStatePatch(table, state, { deletedRowAt: index + 1 });
     });
   };
 
   const addTableColumn = (block: TableBlock) => {
     updateBlockAnywhere(block.id, (current) => {
       const table = current as TableBlock;
+      const grid = tableGrid(table.header, table.rows);
       const aligns = table.aligns ?? table.header.map(() => "center" as const);
-      return {
-        header: [...table.header, `列 ${table.header.length + 1}`],
-        rows: table.rows.map((row) => [...row, ""]),
+      const state = insertColumn(grid, table.merges, table.header.length);
+      return tableStatePatch(table, state, {
+        insertedColAt: table.header.length,
         aligns: [...aligns, "center"],
-      };
+      });
     });
   };
 
@@ -3050,12 +3152,13 @@ export function Editor({
     updateBlockAnywhere(block.id, (current) => {
       const table = current as TableBlock;
       if (table.header.length <= 1) return {};
+      const grid = tableGrid(table.header, table.rows);
       const aligns = table.aligns ?? table.header.map(() => "center" as const);
-      return {
-        header: table.header.filter((_, i) => i !== index),
-        rows: table.rows.map((row) => row.filter((_, i) => i !== index)),
+      const state = deleteColumn(grid, table.merges, index);
+      return tableStatePatch(table, state, {
+        deletedColAt: index,
         aligns: aligns.filter((_, i) => i !== index),
-      };
+      });
     });
   };
 
@@ -3067,21 +3170,88 @@ export function Editor({
   ) => {
     updateBlockAnywhere(block.id, (current) => {
       const table = current as TableBlock;
-      return {
-        rows: table.rows.map((row, ri) =>
-          ri === rowIndex ? row.map((cell, ci) => (ci === colIndex ? value : cell)) : row,
-        ),
-      };
+      const grid = tableGrid(table.header, table.rows);
+      if (!grid[rowIndex]) return {};
+      grid[rowIndex][colIndex] = value;
+      const { header, rows } = splitTableGrid(grid);
+      return { header, rows };
     });
   };
 
-  const updateTableHeader = (block: TableBlock, colIndex: number, value: string) => {
+  const mergeTableCellRight = (block: TableBlock, row: number, column: number) => {
     updateBlockAnywhere(block.id, (current) => {
       const table = current as TableBlock;
-      return {
-        header: table.header.map((cell, ci) => (ci === colIndex ? value : cell)),
-      };
+      const grid = tableGrid(table.header, table.rows);
+      return tableStatePatch(
+        table,
+        mergeRight(grid, table.merges, row, column),
+      );
     });
+  };
+
+  const mergeTableCellDown = (block: TableBlock, row: number, column: number) => {
+    if (row === 0) return;
+    updateBlockAnywhere(block.id, (current) => {
+      const table = current as TableBlock;
+      const grid = tableGrid(table.header, table.rows);
+      return tableStatePatch(
+        table,
+        mergeDown(grid, table.merges, row, column),
+      );
+    });
+  };
+
+  const unmergeTableCell = (block: TableBlock, row: number, column: number) => {
+    updateBlockAnywhere(block.id, (current) => {
+      const table = current as TableBlock;
+      const grid = tableGrid(table.header, table.rows);
+      return tableStatePatch(table, unmergeAt(grid, table.merges, row, column));
+    });
+  };
+
+  const setTableColumnPercent = (
+    block: TableBlock,
+    index: number,
+    percent: number,
+  ) => {
+    const grid = tableGrid(block.header, block.rows);
+    const weights = normalizeColumnWeights(grid, block.merges, block.colWidths);
+    if (index < 0 || index >= weights.length) return;
+    const target = Math.max(0.06, Math.min(0.94, percent / 100));
+    const rest = 1 - target;
+    const otherTotal = 1 - weights[index];
+    const next = weights.map((weight, weightIndex) =>
+      weightIndex === index
+        ? target
+        : otherTotal > 0
+          ? (weight / otherTotal) * rest
+          : rest / Math.max(1, weights.length - 1),
+    );
+    updateBlockAnywhere(block.id, { colWidths: next });
+  };
+
+  const setTableRowHeight = (
+    block: TableBlock,
+    index: number,
+    height: number,
+  ) => {
+    const grid = tableGrid(block.header, block.rows);
+    const heights = normalizeRowHeights(block.rowHeights, grid.length);
+    if (index < 0 || index >= heights.length) return;
+    heights[index] = Math.max(0, Math.round(height));
+    updateBlockAnywhere(block.id, { rowHeights: heights });
+  };
+
+  const equalizeTableColumns = (block: TableBlock) => {
+    const columns = tableColumnCount(tableGrid(block.header, block.rows));
+    if (columns <= 0) return;
+    updateBlockAnywhere(block.id, {
+      colWidths: Array.from({ length: columns }, () => 1 / columns),
+    });
+  };
+
+  const clearTableRowHeights = (block: TableBlock) => {
+    updateBlockAnywhere(block.id, { rowHeights: undefined });
   };
 
   const loadFigure = async (blockId: string, file: File | undefined) => {
@@ -3142,21 +3312,36 @@ export function Editor({
 
   const submitPaste = () => {
     if (!pasteModal) return;
-    const { header, rows } = parseClipboard(pasteModal.value);
-    if (header.length > 0) {
-      const normalized = rows.map((row) =>
-        Array.from({ length: header.length }, (_, index) => row[index] ?? ""),
-      );
-      const existing = allSlides
-        .flatMap((slide) => slide.blocks)
-        .find((block): block is TableBlock => block.id === pasteModal.blockId && block.kind === "table");
-      const currentAligns =
-        existing?.aligns ?? existing?.header.map(() => "center" as const) ?? [];
-      const aligns = header.map((_, index) => currentAligns[index] ?? "center");
-      updateBlockAnywhere(pasteModal.blockId, { header, rows: normalized, aligns });
+    const parsed = parsePastedTable(pasteModal.html, pasteModal.value);
+    if (!parsed || parsed.header.length === 0) {
+      onToast("剪贴板里没有表格");
+      return;
     }
+    const header = parsed.header;
+    const normalized = parsed.rows.map((row) =>
+      Array.from({ length: header.length }, (_, index) => row[index] ?? ""),
+    );
+    const existing = allSlides
+      .flatMap((slide) => slide.blocks)
+      .find((block): block is TableBlock => block.id === pasteModal.blockId && block.kind === "table");
+    const currentAligns =
+      existing?.aligns ?? existing?.header.map(() => "center" as const) ?? [];
+    const aligns = header.map((_, index) => currentAligns[index] ?? "center");
+    updateBlockAnywhere(pasteModal.blockId, {
+      header,
+      rows: normalized,
+      aligns,
+      merges: parsed.merges.length > 0 ? parsed.merges : undefined,
+      colWidths: undefined,
+      rowHeights: undefined,
+    });
+    setTableFocus({ tableId: pasteModal.blockId, row: 0, column: 0 });
     setPasteModal(null);
   };
+
+  const pastePreview = pasteModal
+    ? parsePastedTable(pasteModal.html, pasteModal.value)
+    : null;
 
   const pdfPage =
     pageKind === "cover"
@@ -3933,21 +4118,41 @@ export function Editor({
 
     if (block.kind === "table") {
       const aligns = block.aligns ?? block.header.map(() => "center" as const);
-      const column = Math.min(
-        tableFocus.tableId === block.id ? tableFocus.column : 0,
-        Math.max(0, block.header.length - 1),
-      );
-      const activeAlign = aligns[column];
-      const focusColumn = (colIndex: number) =>
-        setTableFocus({ tableId: block.id, column: colIndex });
+      const grid = tableGrid(block.header, block.rows);
+      const tableLayout = layoutTable(grid, block.merges);
+      const weights = normalizeColumnWeights(grid, block.merges, block.colWidths);
+      const heights = normalizeRowHeights(block.rowHeights, grid.length);
+      const columns = block.header.length;
+      const active =
+        tableFocus.tableId === block.id
+          ? tableFocus
+          : { tableId: block.id, row: 0, column: 0 };
+      const activeRow = Math.max(0, Math.min(active.row, grid.length - 1));
+      const activeColumn = Math.max(0, Math.min(active.column, columns - 1));
+      const activeRect = tableLayout[activeRow]?.[activeColumn] ?? null;
+      const activeAlign = aligns[activeColumn];
+      const focusCell = (row: number, colIndex: number) =>
+        setTableFocus({ tableId: block.id, row, column: colIndex });
       const setTextAlign = (align: CellAlign) => {
         updateBlockAnywhere(block.id, {
-          aligns: aligns.map((value, index) => (index === column ? align : value)),
+          aligns: aligns.map((value, index) =>
+            index === activeColumn ? align : value,
+          ),
         });
       };
       const setPlacement = (placement: CellAlign) => {
         updateBlockAnywhere(block.id, { placement, offsetX: 0 });
       };
+      const canMergeRight =
+        activeRect !== null &&
+        activeRect.column + activeRect.colSpan - 1 < columns - 1;
+      const canMergeDown =
+        activeRect !== null &&
+        activeRect.row > 0 &&
+        activeRect.row + activeRect.rowSpan - 1 < grid.length - 1;
+      const canUnmerge =
+        activeRect !== null &&
+        (activeRect.rowSpan > 1 || activeRect.colSpan > 1);
       return (
         <div className="table-editor">
           <div className="field table-caption-field">
@@ -3971,7 +4176,9 @@ export function Editor({
                 {align === "left" ? "左" : align === "right" ? "右" : "中"}
               </button>
             ))}
-            <span className="table-column-label">第 {column + 1} 列</span>
+            <span className="table-column-label">
+              第 {activeColumn + 1} 列
+            </span>
           </div>
           <div className="table-align-row">
             <span className="field-label">整表位置</span>
@@ -3988,54 +4195,115 @@ export function Editor({
           </div>
           <div className="table-grid-wrap">
             <table className="table-grid">
+              <colgroup>
+                {weights.map((weight, index) => (
+                  <col key={index} style={{ width: `${weight * 100}%` }} />
+                ))}
+              </colgroup>
               <thead>
-                <tr>
-                  {block.header.map((cell, colIndex) => (
-                    <th key={colIndex}>
-                      <RichField
-                        variant="cell"
-                        value={cell}
-                        textAlign={aligns[colIndex] ?? "center"}
-                        onFocus={() => focusColumn(colIndex)}
-                        onChange={(value) => updateTableHeader(block, colIndex, value)}
-                      />
-                      <button
-                        className="cell-remove"
-                        onClick={() => removeTableColumn(block, colIndex)}
-                        aria-label="删除列"
+                <tr
+                  style={
+                    heights[0] ? { height: `${heights[0]}px` } : undefined
+                  }
+                >
+                  {tableLayout[0]?.map((cell, index) => {
+                    if (!cell) return null;
+                    return (
+                      <th
+                        key={`${cell.row}-${cell.column}-${index}`}
+                        rowSpan={cell.rowSpan > 1 ? cell.rowSpan : undefined}
+                        colSpan={cell.colSpan > 1 ? cell.colSpan : undefined}
+                        className={
+                          activeRow === cell.row &&
+                          activeColumn === cell.column
+                            ? "active"
+                            : ""
+                        }
                       >
-                        ×
-                      </button>
-                    </th>
-                  ))}
-                  <th className="row-actions-head" />
+                        <RichField
+                          variant="cell"
+                          value={cell.text}
+                          textAlign={aligns[cell.column] ?? "center"}
+                          onFocus={() => focusCell(cell.row, cell.column)}
+                          onChange={(value) =>
+                            updateTableCell(
+                              block,
+                              cell.row,
+                              cell.column,
+                              value,
+                            )
+                          }
+                        />
+                      </th>
+                    );
+                  })}
                 </tr>
               </thead>
               <tbody>
-                {block.rows.map((row, rowIndex) => (
-                  <tr key={rowIndex}>
-                    {row.map((cell, colIndex) => (
-                      <td key={colIndex}>
-                        <RichField
-                          variant="cell"
-                          value={cell}
-                          textAlign={aligns[colIndex] ?? "center"}
-                          onFocus={() => focusColumn(colIndex)}
-                          onChange={(value) => updateTableCell(block, rowIndex, colIndex, value)}
-                        />
-                      </td>
-                    ))}
-                    <td className="row-actions">
-                      <button
-                        className="cell-remove"
-                        onClick={() => removeTableRow(block, rowIndex)}
-                        aria-label="删除行"
-                      >
-                        ×
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                {tableLayout.slice(1).map((row, bodyIndex) => {
+                  const gridRow = bodyIndex + 1;
+                  return (
+                    <tr
+                      key={gridRow}
+                      style={
+                        heights[gridRow]
+                          ? { height: `${heights[gridRow]}px` }
+                          : undefined
+                      }
+                    >
+                      {row.map((cell, index) => {
+                        if (!cell) return null;
+                        const content = (
+                          <RichField
+                            variant="cell"
+                            value={cell.text}
+                            textAlign={aligns[cell.column] ?? "center"}
+                            onFocus={() =>
+                              focusCell(cell.row, cell.column)
+                            }
+                            onChange={(value) =>
+                              updateTableCell(
+                                block,
+                                cell.row,
+                                cell.column,
+                                value,
+                              )
+                            }
+                          />
+                        );
+                        const activeClass =
+                          activeRow === cell.row &&
+                          activeColumn === cell.column
+                            ? "active"
+                            : "";
+                        const cellProps = {
+                          rowSpan:
+                            cell.rowSpan > 1 ? cell.rowSpan : undefined,
+                          colSpan:
+                            cell.colSpan > 1 ? cell.colSpan : undefined,
+                          className: activeClass,
+                        };
+                        return block.firstColumnHeader &&
+                          cell.column === 0 ? (
+                          <th
+                            key={`${cell.row}-${cell.column}-${index}`}
+                            scope="row"
+                            {...cellProps}
+                          >
+                            {content}
+                          </th>
+                        ) : (
+                          <td
+                            key={`${cell.row}-${cell.column}-${index}`}
+                            {...cellProps}
+                          >
+                            {content}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -4050,7 +4318,50 @@ export function Editor({
             </button>
             <button
               className="mini-btn"
-              onClick={() => setPasteModal({ blockId: block.id, value: "" })}
+              onClick={() =>
+                mergeTableCellRight(block, activeRow, activeColumn)
+              }
+              disabled={!canMergeRight}
+            >
+              合并右
+            </button>
+            <button
+              className="mini-btn"
+              onClick={() =>
+                mergeTableCellDown(block, activeRow, activeColumn)
+              }
+              disabled={!canMergeDown}
+            >
+              合并下
+            </button>
+            <button
+              className="mini-btn"
+              onClick={() =>
+                unmergeTableCell(block, activeRow, activeColumn)
+              }
+              disabled={!canUnmerge}
+            >
+              拆分
+            </button>
+            <button
+              className="mini-btn"
+              onClick={() => removeTableRow(block, activeRow - 1)}
+              disabled={activeRow === 0 || grid.length <= 2}
+            >
+              删除行
+            </button>
+            <button
+              className="mini-btn"
+              onClick={() => removeTableColumn(block, activeColumn)}
+              disabled={columns <= 1}
+            >
+              删除列
+            </button>
+            <button
+              className="mini-btn"
+              onClick={() =>
+                setPasteModal({ blockId: block.id, value: "", html: "" })
+              }
             >
               粘贴 Excel
             </button>
@@ -4065,6 +4376,63 @@ export function Editor({
               首列为行标题
             </label>
           </div>
+          <details className="table-size-details">
+            <summary>列宽和行高</summary>
+            <div className="table-size-block">
+              <div className="table-size-head">
+                <span>列宽</span>
+                <button
+                  className="mini-btn"
+                  onClick={() => equalizeTableColumns(block)}
+                >
+                  均分
+                </button>
+              </div>
+              <div className="table-size-values">
+                {weights.map((weight, index) => (
+                  <label className="table-size-field" key={index}>
+                    <span>第 {index + 1} 列</span>
+                    <TableSizeInput
+                      min={6}
+                      max={94}
+                      value={Math.round(weight * 100)}
+                      onCommit={(next) =>
+                        setTableColumnPercent(block, index, next)
+                      }
+                    />
+                    <span>%</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+            <div className="table-size-block">
+              <div className="table-size-head">
+                <span>行高</span>
+                <button
+                  className="mini-btn"
+                  onClick={() => clearTableRowHeights(block)}
+                >
+                  自动高度
+                </button>
+              </div>
+              <div className="table-size-values">
+                {heights.map((height, index) => (
+                  <label className="table-size-field" key={index}>
+                    <span>{index === 0 ? "表头" : `第 ${index} 行`}</span>
+                    <TableSizeInput
+                      min={0}
+                      placeholder="自动"
+                      value={height}
+                      onCommit={(next) =>
+                        setTableRowHeight(block, index, next)
+                      }
+                    />
+                    <span>px</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+          </details>
           <LayoutControls
             scale={block.scale}
             offsetX={block.offsetX}
@@ -5045,6 +5413,9 @@ export function Editor({
                     onBlockMove={(blockId, offsetX, offsetY) =>
                       updateBlockAnywhere(blockId, { offsetX, offsetY })
                     }
+                    onTableResize={(blockId, patch) =>
+                      updateBlockAnywhere(blockId, patch)
+                    }
                   />
                 )}
               </div>
@@ -5293,13 +5664,62 @@ export function Editor({
                 <Icon name="close" />
               </button>
             </div>
+            <p className="paste-hint">
+              从 Excel 复制表格后按 Command+V 或 Control+V。合并单元格会一起导入。
+            </p>
             <textarea
               className="paste-area"
               autoFocus
               value={pasteModal.value}
               placeholder="从 Excel 复制表格，粘贴到这里"
-              onChange={(event) => setPasteModal({ ...pasteModal, value: event.target.value })}
+              onPaste={(event) => {
+                event.preventDefault();
+                const html = event.clipboardData.getData("text/html");
+                const plain = event.clipboardData.getData("text/plain");
+                setPasteModal({
+                  ...pasteModal,
+                  value: plain,
+                  html,
+                });
+              }}
+              onChange={(event) =>
+                setPasteModal({
+                  ...pasteModal,
+                  value: event.target.value,
+                  html: "",
+                })
+              }
             />
+            {pastePreview && pastePreview.header.length > 0 && (
+              <div className="paste-preview">
+                <table>
+                  <tbody>
+                    {layoutTable(
+                      [pastePreview.header, ...pastePreview.rows],
+                      pastePreview.merges,
+                    ).map((row, rowIndex) => (
+                      <tr key={rowIndex}>
+                        {row.map((cell, cellIndex) =>
+                          cell ? (
+                            <td
+                              key={`${cell.row}-${cell.column}-${cellIndex}`}
+                              rowSpan={
+                                cell.rowSpan > 1 ? cell.rowSpan : undefined
+                              }
+                              colSpan={
+                                cell.colSpan > 1 ? cell.colSpan : undefined
+                              }
+                            >
+                              {plainText(cell.text) || " "}
+                            </td>
+                          ) : null,
+                        )}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
             <div className="modal-actions">
               <button className="btn ghost" onClick={() => setPasteModal(null)}>
                 取消
@@ -5307,7 +5727,7 @@ export function Editor({
               <button
                 className="btn primary"
                 onClick={submitPaste}
-                disabled={!pasteModal.value.trim()}
+                disabled={!pastePreview || pastePreview.header.length === 0}
               >
                 导入
               </button>

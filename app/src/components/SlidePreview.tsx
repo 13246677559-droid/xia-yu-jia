@@ -7,7 +7,14 @@ import {
 } from "react";
 import katex from "katex";
 import "katex/dist/katex.min.css";
-import type { Block, LineAlign, Project, Slide, TextBlock } from "../types";
+import type {
+  Block,
+  LineAlign,
+  Project,
+  Slide,
+  TableBlock,
+  TextBlock,
+} from "../types";
 import { blockKindLabel } from "../types";
 import { themeVars } from "../lib/palettes";
 import {
@@ -15,6 +22,12 @@ import {
   paneBlocks,
   TABLE_TEXT_INSET,
 } from "../lib/layout";
+import {
+  layoutTable,
+  normalizeColumnWeights,
+  normalizeRowHeights,
+  tableGrid,
+} from "../lib/tableModel";
 import { parseRich, splitRichLines } from "../lib/richtext";
 import { isCodeComment } from "../lib/code";
 import { endingDate, endingPresenter, endingTitle } from "../lib/ending";
@@ -130,6 +143,10 @@ interface SlidePreviewProps {
   total: number;
   assetUrls?: Map<string, string>;
   onBlockMove?: (blockId: string, offsetX: number, offsetY: number) => void;
+  onTableResize?: (
+    blockId: string,
+    patch: { colWidths?: number[]; rowHeights?: number[] },
+  ) => void;
 }
 
 export function SlidePreview({
@@ -140,6 +157,7 @@ export function SlidePreview({
   total,
   assetUrls,
   onBlockMove,
+  onTableResize,
 }: SlidePreviewProps) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(0.39);
@@ -150,6 +168,18 @@ export function SlidePreview({
     startY: number;
     offsetX: number;
     offsetY: number;
+  } | null>(null);
+  const tableResizeRef = useRef<{
+    blockId: string;
+    kind: "col" | "row";
+    index: number;
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startWeights: number[];
+    startHeights: number[];
+    startHeight: number;
+    tableWidth: number;
   } | null>(null);
 
   useEffect(() => {
@@ -207,6 +237,92 @@ export function SlidePreview({
       window.removeEventListener("pointercancel", finish);
     };
   }, [onBlockMove, scale]);
+
+  const beginTableResize = (
+    event: ReactPointerEvent<HTMLSpanElement>,
+    block: TableBlock,
+    kind: "col" | "row",
+    index: number,
+    startWeights: number[],
+    startHeights: number[],
+  ) => {
+    if (!onTableResize || event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const handle = event.currentTarget;
+    const table = handle.closest("table");
+    if (!table) return;
+    const row = handle.closest("tr");
+    tableResizeRef.current = {
+      blockId: block.id,
+      kind,
+      index,
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      startWeights: [...startWeights],
+      startHeights: [...startHeights],
+      startHeight: row ? row.getBoundingClientRect().height / scale : 0,
+      tableWidth: table.getBoundingClientRect().width / scale,
+    };
+    try {
+      handle.setPointerCapture?.(event.pointerId);
+    } catch {
+      // 指针捕获不可用时仍用 window 监听。
+    }
+  };
+
+  useEffect(() => {
+    if (!onTableResize) return;
+    const onMove = (event: PointerEvent) => {
+      const resize = tableResizeRef.current;
+      if (!resize || event.pointerId !== resize.pointerId) return;
+      event.preventDefault();
+      if (resize.kind === "col") {
+        if (resize.index < 0 || resize.index + 1 >= resize.startWeights.length) {
+          return;
+        }
+        const delta =
+          (event.clientX - resize.startX) /
+          scale /
+          Math.max(1, resize.tableWidth);
+        const weights = [...resize.startWeights];
+        const current = weights[resize.index] ?? 0;
+        const next = weights[resize.index + 1] ?? 0;
+        const total = current + next;
+        if (total <= 0) return;
+        const minimum = 0.06;
+        const newCurrent = Math.max(
+          minimum,
+          Math.min(total - minimum, current + delta),
+        );
+        weights[resize.index] = newCurrent;
+        weights[resize.index + 1] = total - newCurrent;
+        onTableResize(resize.blockId, { colWidths: weights });
+        return;
+      }
+      const delta = (event.clientY - resize.startY) / scale;
+      const heights = [...resize.startHeights];
+      heights[resize.index] = Math.max(
+        20,
+        Math.round(resize.startHeight + delta),
+      );
+      onTableResize(resize.blockId, { rowHeights: heights });
+    };
+    const finish = (event: PointerEvent) => {
+      if (tableResizeRef.current?.pointerId === event.pointerId) {
+        tableResizeRef.current = null;
+      }
+    };
+    window.addEventListener("pointermove", onMove, { passive: false });
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", finish);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+    };
+  }, [onTableResize, scale]);
 
   const activeSection =
     pageKind === "content" && slide
@@ -294,6 +410,14 @@ export function SlidePreview({
       );
     }
     if (block.kind === "table") {
+      const grid = tableGrid(block.header, block.rows);
+      const tableLayout = layoutTable(grid, block.merges);
+      const weights = normalizeColumnWeights(grid, block.merges, block.colWidths);
+      const heights = normalizeRowHeights(block.rowHeights, grid.length);
+      const columns = block.header.length;
+      const aligns =
+        block.aligns ?? block.header.map(() => "center" as const);
+      const offsetX = block.offsetX ?? 0;
       return (
         <div
           className="slide-table-layout"
@@ -312,7 +436,10 @@ export function SlidePreview({
             } as CSSProperties
           }
         >
-          <div className="slide-table-wrap">
+          <div
+            className="slide-table-wrap"
+            style={{ width: `calc(100% - ${Math.abs(offsetX) * 2}px)` }}
+          >
             <table className="slide-table">
               {block.caption.trim() && (
                 <caption className="slide-table-caption">
@@ -322,40 +449,125 @@ export function SlidePreview({
                   <Rich text={stripCaptionNumber("表", block.caption)} />
                 </caption>
               )}
+              <colgroup>
+                {weights.map((weight, index) => (
+                  <col key={index} style={{ width: `${weight * 100}%` }} />
+                ))}
+              </colgroup>
               {block.header.length > 0 && (
                 <thead>
-                  <tr>
-                    {block.header.map((cell, index) => (
-                      <th key={index} style={{ textAlign: block.aligns?.[index] ?? "center" }}>
-                        <Rich text={cell} />
-                      </th>
-                    ))}
+                  <tr
+                    style={
+                      heights[0] ? { height: `${heights[0]}px` } : undefined
+                    }
+                  >
+                    {tableLayout[0]?.map((cell, index) => {
+                      if (!cell) return null;
+                      const colEnd = cell.column + cell.colSpan - 1;
+                      return (
+                        <th
+                          key={`${cell.row}-${cell.column}-${index}`}
+                          rowSpan={cell.rowSpan > 1 ? cell.rowSpan : undefined}
+                          colSpan={cell.colSpan > 1 ? cell.colSpan : undefined}
+                          style={{ textAlign: aligns[cell.column] ?? "center" }}
+                        >
+                          <Rich text={cell.text} />
+                          {onTableResize && colEnd < columns - 1 && (
+                            <span
+                              className="table-col-handle"
+                              data-table-col-handle
+                              onPointerDown={(event) =>
+                                beginTableResize(
+                                  event,
+                                  block,
+                                  "col",
+                                  colEnd,
+                                  weights,
+                                  heights,
+                                )
+                              }
+                              aria-hidden="true"
+                            />
+                          )}
+                        </th>
+                      );
+                    })}
                   </tr>
                 </thead>
               )}
               <tbody>
-                {block.rows.map((row, rowIndex) => (
-                  <tr key={rowIndex}>
-                    {row.map((cell, cellIndex) =>
-                      block.firstColumnHeader && cellIndex === 0 ? (
-                        <th
-                          key={cellIndex}
-                          scope="row"
-                          style={{ textAlign: block.aligns?.[cellIndex] ?? "center" }}
-                        >
-                          <Rich text={cell} />
-                        </th>
-                      ) : (
-                        <td
-                          key={cellIndex}
-                          style={{ textAlign: block.aligns?.[cellIndex] ?? "center" }}
-                        >
-                          <Rich text={cell} />
-                        </td>
-                      ),
-                    )}
-                  </tr>
-                ))}
+                {tableLayout.slice(1).map((row, bodyIndex) => {
+                  if (!row.some((cell) => cell)) return null;
+                  const gridRow = bodyIndex + 1;
+                  const firstAnchor = row.find(
+                    (cell) => cell && cell.row === gridRow,
+                  );
+                  return (
+                    <tr
+                      key={gridRow}
+                      style={
+                        heights[gridRow]
+                          ? { height: `${heights[gridRow]}px` }
+                          : undefined
+                      }
+                    >
+                      {row.map((cell, index) => {
+                        if (!cell) return null;
+                        const isRowHeader =
+                          block.firstColumnHeader && cell.column === 0;
+                        const content = (
+                          <>
+                            <Rich text={cell.text} />
+                            {onTableResize &&
+                              firstAnchor === cell &&
+                              cell.rowSpan === 1 && (
+                                <span
+                                  className="table-row-handle"
+                                  data-table-row-handle
+                                  onPointerDown={(event) =>
+                                    beginTableResize(
+                                      event,
+                                      block,
+                                      "row",
+                                      gridRow,
+                                      weights,
+                                      heights,
+                                    )
+                                  }
+                                  aria-hidden="true"
+                                />
+                              )}
+                          </>
+                        );
+                        const cellProps = {
+                          rowSpan:
+                            cell.rowSpan > 1 ? cell.rowSpan : undefined,
+                          colSpan:
+                            cell.colSpan > 1 ? cell.colSpan : undefined,
+                          style: {
+                            textAlign: aligns[cell.column] ?? "center",
+                          },
+                        };
+                        return isRowHeader ? (
+                          <th
+                            key={`${cell.row}-${cell.column}-${index}`}
+                            scope="row"
+                            {...cellProps}
+                          >
+                            {content}
+                          </th>
+                        ) : (
+                          <td
+                            key={`${cell.row}-${cell.column}-${index}`}
+                            {...cellProps}
+                          >
+                            {content}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

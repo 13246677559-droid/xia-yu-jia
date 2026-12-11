@@ -14,6 +14,12 @@ import { parseRich, splitRichLines, type RichMark, type RichNode } from "./richt
 import { blockHasVisibleContent, hasVisibleRich, plainText, stripCaptionNumber } from "./text";
 import { isCodeComment } from "./code";
 import { endingDate, endingPresenter, endingTitle } from "./ending";
+import {
+  layoutTable,
+  normalizeColumnWeights,
+  normalizeRowHeights,
+  tableGrid,
+} from "./tableModel";
 
 const FONT =
   typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent)
@@ -52,17 +58,6 @@ export function pptxPaneBoxes(
 let measureCanvas: HTMLCanvasElement | null = null;
 if (typeof document !== "undefined") {
   measureCanvas = document.createElement("canvas");
-}
-
-function measureWidth(text: string, fontSizePt: number): number {
-  const value = plainText(text);
-  const context = measureCanvas?.getContext("2d");
-  if (!context) return value.length * ((fontSizePt * 96) / 72) * 0.55;
-  context.font = `${(fontSizePt * 96) / 72}px "${FONT}"`;
-  return Math.max(
-    0,
-    ...value.split("\n").map((line) => context.measureText(line).width),
-  );
 }
 
 function maxRichScale(text: string): number {
@@ -1042,77 +1037,86 @@ export async function exportPptx(
           const tableAreaX = box.x + BULLET_INSET;
           const tableAreaW = box.w - BULLET_INSET;
           const aligns = block.aligns ?? block.header.map(() => "center" as const);
-          const rows: any[] = [];
-          if (block.header.length > 0) {
-            rows.push(
-              block.header.map((cell, columnIndex) => ({
-                text: richRuns(cell, TEXT, palette.accentText, palette.soft, 14),
-                options: {
-                  color: TEXT,
-                  fill: { color: palette.tint },
-                  align: aligns[columnIndex] ?? "center",
-                },
-              })),
-            );
-          }
-          block.rows.forEach((row) => {
-            rows.push(
-              row.map((cell, columnIndex) => ({
-                text: richRuns(cell, TEXT, palette.accentText, palette.soft, 14),
-                options: { color: TEXT, align: aligns[columnIndex] ?? "center" },
-              })),
-            );
-          });
-          const columns = block.header.length || block.rows[0]?.length || 1;
+          const grid = tableGrid(block.header, block.rows);
+          const tableLayout = layoutTable(grid, block.merges);
+          const weights = normalizeColumnWeights(
+            grid,
+            block.merges,
+            block.colWidths,
+          );
+          const heights = normalizeRowHeights(
+            block.rowHeights,
+            grid.length,
+          );
+          const columns = block.header.length;
+          if (columns === 0) continue;
+          const offsetXIn = (block.offsetX ?? 0) / PX_PER_IN;
+          const fitW = Math.max(
+            0.5,
+            tableAreaW - Math.abs(offsetXIn) * 2,
+          );
+          const colWidths = weights.map((weight) => weight * fitW);
+          const tableW = fitW;
           const padX = 0.12 * block.scale;
-          const baseCols = Array.from({ length: columns }, (_, columnIndex) => {
-            let maxWidth = 0;
-            for (const row of [block.header, ...block.rows]) {
-              maxWidth = Math.max(
-                maxWidth,
-                measureWidth(row[columnIndex] ?? "", 14 * maxRichScale(row[columnIndex] ?? "")),
-              );
-            }
-            return Math.max(0.65, maxWidth / PX_PER_IN + padX * 2);
-          });
-          const naturalWidth = baseCols.reduce((sum, value) => sum + value, 0);
-          if (naturalWidth > tableAreaW + 0.01) {
-            failPane(paneIndex, "表格宽度超出所在版面");
-          }
-          const colWidths = baseCols;
-          const tableW = naturalWidth;
+          const gridRows = tableLayout.map((row, rowIndex) =>
+            row.filter(
+              (cell): cell is NonNullable<typeof cell> =>
+                cell !== null && cell.row === rowIndex,
+            ),
+          );
+          const runsFor = (cellText: string) =>
+            richRuns(cellText, TEXT, palette.accentText, palette.soft, 14);
+          const pptxRows = gridRows.map((cells, rowIndex) =>
+            cells.map((cell) => ({
+              text: runsFor(cell.text),
+              options: {
+                color: TEXT,
+                ...(rowIndex === 0 ? { fill: { color: palette.tint } } : {}),
+                align: aligns[cell.column] ?? "center",
+                colspan: cell.colSpan > 1 ? cell.colSpan : undefined,
+                rowspan: cell.rowSpan > 1 ? cell.rowSpan : undefined,
+              },
+            })),
+          );
           const placeX =
             block.placement === "left"
               ? 0
               : block.placement === "right"
                 ? tableAreaW - tableW
                 : (tableAreaW - tableW) / 2;
-          const x = tableAreaX + placeX + block.offsetX / PX_PER_IN;
+          const x = tableAreaX + placeX + offsetXIn;
           const captionLines = block.caption.trim()
             ? measureLines(block.caption, tableW, 9 * maxRichScale(block.caption))
             : 0;
           const captionHeight = captionLines > 0 ? 0.05 + captionLines * 0.18 : 0;
           const captionGap = captionLines > 0 ? 0.04 : 0;
-          const rowHs = rows.map((row) => {
-            const maxLines = Math.max(
-              1,
-              ...row.map((cell: { text: Run[] }, columnIndex: number) => {
-                const cellScale = Math.max(
-                  1,
-                  ...cell.text.map((run) =>
-                    typeof run.options?.fontSize === "number"
-                      ? run.options.fontSize / 14
-                      : 1,
-                  ),
-                );
-                return measureLines(
-                  cell.text.map((run) => run.text).join(""),
-                  Math.max(0.2, colWidths[columnIndex] - padX * 2),
-                  14 * cellScale,
-                );
-              }),
-            );
-            return Math.max(0.32, 0.08 + maxLines * 0.26);
+          const rowHs = gridRows.map((cells, rowIndex) => {
+            let required =
+              heights[rowIndex] > 0 ? heights[rowIndex] / PX_PER_IN : 0;
+            for (const cell of cells) {
+              const width =
+                colWidths
+                  .slice(cell.column, cell.column + cell.colSpan)
+                  .reduce((sum, value) => sum + value, 0) -
+                padX * 2;
+              const runs = runsFor(cell.text);
+              const cellScale = Math.max(
+                1,
+                ...runs.map((run) =>
+                  typeof run.options?.fontSize === "number"
+                    ? run.options.fontSize / 14
+                    : 1,
+                ),
+              );
+              const lines = measureLines(
+                runs.map((run) => run.text).join(""),
+                Math.max(0.2, width),
+                14 * cellScale,
+              );
+              const height = (0.08 + lines * 0.26) / Math.max(1, cell.rowSpan);
+              required = Math.max(required, height);
+            }
+            return Math.max(0.32, required);
           });
           const tableHeight = rowHs.reduce((sum, value) => sum + value, 0);
           const totalHeight = captionHeight + captionGap + tableHeight;
@@ -1152,13 +1156,13 @@ export async function exportPptx(
               },
             );
           }
-          if (rows.length > 0) {
+          if (pptxRows.length > 0) {
             if (
               tableY + tableHeight > box.y + box.h + 0.01
             ) {
               failPane(paneIndex, "表格超出版面高度");
             }
-            slide.addTable(rows, {
+            slide.addTable(pptxRows, {
               x,
               y: tableY,
               w: tableW,

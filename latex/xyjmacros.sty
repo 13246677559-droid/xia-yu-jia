@@ -8,7 +8,9 @@
 \RequirePackage{xcolor}
 \RequirePackage{amsmath}
 \RequirePackage{amssymb}
+\RequirePackage{array}
 \RequirePackage{makecell}
+\RequirePackage{multirow}
 \RequirePackage{tikz}
 \RequirePackage[skins]{tcolorbox}
 
@@ -217,6 +219,7 @@
 
 \newlength{\xyjtablewidth}
 \newlength{\xyjtablearea}
+\newlength{\xyjtablefit}
 \newlength{\xyjtablepos}
 \newsavebox{\xyjtablesave}
 
@@ -245,9 +248,18 @@
     \pgfmathsetlength{\tabcolsep}{2.25mm*#2}%
     \pgfmathsetmacro{\xyjtablestretch}{1.15*#2}%
     \renewcommand{\arraystretch}{\xyjtablestretch}%
+    \setlength{\xyjtablearea}{\dimexpr\linewidth-\leftmargini\relax}%
+    \setlength{\xyjtablefit}{\xyjtablearea}%
+    \addtolength{\xyjtablefit}{-0.5pt}%
+    \ifdim#3>0pt
+      \addtolength{\xyjtablefit}{-#3}%
+      \addtolength{\xyjtablefit}{-#3}%
+    \else
+      \addtolength{\xyjtablefit}{#3}%
+      \addtolength{\xyjtablefit}{#3}%
+    \fi
     \sbox{\xyjtablesave}{{\color{xyjPrimary}\sffamily\fontsize{7}{10.6}\selectfont #6}}%
     \setlength{\xyjtablewidth}{\wd\xyjtablesave}%
-    \setlength{\xyjtablearea}{\dimexpr\linewidth-\leftmargini\relax}%
     \ifdim\xyjtablewidth>\xyjtablearea
       \errmessage{XYJ_TABLE_TOO_WIDE: page \thexyjpage\space table is too wide}%
     \fi

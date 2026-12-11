@@ -201,6 +201,42 @@ function serializeTableBlock(block: TableBlock, slide: Slide): string[] {
   if (block.placement !== "center") attrs.push(`placement=${block.placement}`);
   if (block.firstColumnHeader) attrs.push("firstColumnHeader=true");
   if (block.scale !== 1) attrs.push(`scale=${numberText(block.scale, "scale")}`);
+  if (block.merges && block.merges.length > 0) {
+    attrs.push(
+      attr(
+        "merges",
+        block.merges
+          .map(
+            (merge) =>
+              `${merge.row},${merge.column},${merge.rowSpan},${merge.colSpan}`,
+          )
+          .join(";"),
+        "merges",
+      ),
+    );
+  }
+  if (block.colWidths && block.colWidths.length > 0) {
+    attrs.push(
+      attr(
+        "colWidths",
+        block.colWidths
+          .map((width) => numberText(width, "colWidths"))
+          .join(","),
+        "colWidths",
+      ),
+    );
+  }
+  if (block.rowHeights && block.rowHeights.length > 0) {
+    attrs.push(
+      attr(
+        "rowHeights",
+        block.rowHeights
+          .map((height) => numberText(height, "rowHeights"))
+          .join(","),
+        "rowHeights",
+      ),
+    );
+  }
   attrs.push(...commonAttrs(block, slide));
   const lines = [directive("table", attrs)];
   lines.push(

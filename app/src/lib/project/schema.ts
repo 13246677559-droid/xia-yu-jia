@@ -15,6 +15,7 @@ import type {
   LineAlign,
   SlideLayout,
   TableBlock,
+  TableMerge,
   TablePlacement,
   TextBlock,
   TextBlockKind,
@@ -239,6 +240,91 @@ function parseFigureBlock(
   };
 }
 
+function parseTableMerges(
+  value: unknown,
+  headerLength: number,
+  bodyLength: number,
+  path: string,
+): TableMerge[] {
+  if (!Array.isArray(value)) fail(path, "必须是数组");
+  const height = bodyLength + 1;
+  const occupied = Array.from({ length: height }, () =>
+    Array<boolean>(headerLength).fill(false),
+  );
+  const merges = value.map((item, index) => {
+    const itemPath = `${path}[${index}]`;
+    const record = asObject(item, itemPath);
+    const row = asNumber(record.row, `${itemPath}.row`);
+    const column = asNumber(record.column, `${itemPath}.column`);
+    const rowSpan = asNumber(record.rowSpan, `${itemPath}.rowSpan`);
+    const colSpan = asNumber(record.colSpan, `${itemPath}.colSpan`);
+    if (!Number.isInteger(row) || row < 0 || row >= height) {
+      fail(`${itemPath}.row`, `必须是 0 到 ${height - 1} 的整数`);
+    }
+    if (!Number.isInteger(column) || column < 0 || column >= headerLength) {
+      fail(`${itemPath}.column`, `必须是 0 到 ${headerLength - 1} 的整数`);
+    }
+    if (!Number.isInteger(rowSpan) || rowSpan < 1) {
+      fail(`${itemPath}.rowSpan`, "必须是大于等于 1 的整数");
+    }
+    if (!Number.isInteger(colSpan) || colSpan < 1) {
+      fail(`${itemPath}.colSpan`, "必须是大于等于 1 的整数");
+    }
+    if (rowSpan < 2 && colSpan < 2) {
+      fail(itemPath, "rowSpan 和 colSpan 至少要有一个大于 1");
+    }
+    if (row === 0 && rowSpan > 1) {
+      fail(itemPath, "表头不能向下合并");
+    }
+    if (row + rowSpan > height) fail(`${itemPath}.rowSpan`, "超出表格行数");
+    if (column + colSpan > headerLength) {
+      fail(`${itemPath}.colSpan`, "超出表格列数");
+    }
+    for (let r = row; r < row + rowSpan; r += 1) {
+      for (let c = column; c < column + colSpan; c += 1) {
+        if (occupied[r][c]) fail(itemPath, "合并区域与另一个合并区域重叠");
+        occupied[r][c] = true;
+      }
+    }
+    return { row, column, rowSpan, colSpan };
+  });
+  return merges.sort((left, right) => left.row - right.row || left.column - right.column);
+}
+
+function parseTableColWidths(
+  value: unknown,
+  columns: number,
+  path: string,
+): number[] {
+  const widths = asArray(value, path).map((item, index) =>
+    asNumber(item, `${path}[${index}]`),
+  );
+  if (widths.length !== columns) {
+    fail(path, `长度必须是 ${columns}`);
+  }
+  widths.forEach((width, index) => {
+    if (width <= 0) fail(`${path}[${index}]`, "必须大于 0");
+  });
+  return widths;
+}
+
+function parseTableRowHeights(
+  value: unknown,
+  rows: number,
+  path: string,
+): number[] {
+  const heights = asArray(value, path).map((item, index) =>
+    asNumber(item, `${path}[${index}]`),
+  );
+  if (heights.length !== rows) {
+    fail(path, `长度必须是 ${rows}`);
+  }
+  heights.forEach((height, index) => {
+    if (height < 0) fail(`${path}[${index}]`, "不能小于 0");
+  });
+  return heights;
+}
+
 function parseTableBlock(
   record: Record<string, unknown>,
   path: string,
@@ -268,6 +354,27 @@ function parseTableBlock(
       return item;
     });
   }
+  const merges =
+    record.merges === undefined
+      ? undefined
+      : parseTableMerges(
+          record.merges,
+          header.length,
+          rows.length,
+          `${path}.merges`,
+        );
+  const colWidths =
+    record.colWidths === undefined
+      ? undefined
+      : parseTableColWidths(record.colWidths, header.length, `${path}.colWidths`);
+  const rowHeights =
+    record.rowHeights === undefined
+      ? undefined
+      : parseTableRowHeights(
+          record.rowHeights,
+          rows.length + 1,
+          `${path}.rowHeights`,
+        );
   return {
     id: asString(record.id, `${path}.id`),
     kind: "table",
@@ -281,6 +388,9 @@ function parseTableBlock(
     scale: asNumber(record.scale, `${path}.scale`),
     offsetX: asNumber(record.offsetX, `${path}.offsetX`),
     offsetY: asNumber(record.offsetY, `${path}.offsetY`),
+    ...(merges && merges.length > 0 ? { merges } : {}),
+    ...(colWidths ? { colWidths } : {}),
+    ...(rowHeights ? { rowHeights } : {}),
   };
 }
 

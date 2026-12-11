@@ -3,6 +3,7 @@ import type {
   CellAlign,
   CoverFieldSize,
   SlideLayout,
+  TableMerge,
   TablePlacement,
   TextBlockKind,
   ThemeId,
@@ -484,6 +485,80 @@ function separatorAlign(cell: string, line: number): CellAlign {
   return "center";
 }
 
+function parseTableMergesAttr(
+  value: string | undefined,
+  columns: number,
+  bodyRows: number,
+  line: number,
+): TableMerge[] | undefined {
+  if (value === undefined) return undefined;
+  const entries = value
+    .split(";")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  if (entries.length === 0) fail(line, "merges 不能为空");
+  const height = bodyRows + 1;
+  const occupied = Array.from({ length: height }, () =>
+    Array<boolean>(columns).fill(false),
+  );
+  const merges = entries.map((entry) => {
+    const parts = entry.split(",").map((part) => part.trim());
+    if (parts.length !== 4) {
+      fail(line, "merges 的每一项必须是 row,column,rowSpan,colSpan");
+    }
+    const values = parts.map((part) => Number(part));
+    if (values.some((number) => !Number.isInteger(number))) {
+      fail(line, "merges 的坐标和跨度必须是整数");
+    }
+    const [row, column, rowSpan, colSpan] = values;
+    if (row < 0 || row >= height) fail(line, "merges 的行号超出表格行数");
+    if (column < 0 || column >= columns) {
+      fail(line, "merges 的列号超出表格列数");
+    }
+    if (rowSpan < 1 || colSpan < 1) fail(line, "merges 的跨度必须大于 0");
+    if (rowSpan < 2 && colSpan < 2) {
+      fail(line, "merges 的 rowSpan 和 colSpan 至少要有一个大于 1");
+    }
+    if (row === 0 && rowSpan > 1) fail(line, "表头不能向下合并");
+    if (row + rowSpan > height) fail(line, "merges 的行跨度超出表格行数");
+    if (column + colSpan > columns) {
+      fail(line, "merges 的列跨度超出表格列数");
+    }
+    for (let r = row; r < row + rowSpan; r += 1) {
+      for (let c = column; c < column + colSpan; c += 1) {
+        if (occupied[r][c]) fail(line, "merges 的区域互相重叠");
+        occupied[r][c] = true;
+      }
+    }
+    return { row, column, rowSpan, colSpan };
+  });
+  return merges.sort((left, right) => left.row - right.row || left.column - right.column);
+}
+
+function parseTableNumberListAttr(
+  value: string | undefined,
+  length: number,
+  name: string,
+  line: number,
+  positive: boolean,
+): number[] | undefined {
+  if (value === undefined) return undefined;
+  const parts = value
+    .split(",")
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+  if (parts.length !== length) {
+    fail(line, `${name} 的长度必须是 ${length}`);
+  }
+  return parts.map((part) => {
+    const number = Number(part);
+    if (!Number.isFinite(number)) fail(line, `${name} 必须都是数字`);
+    if (positive && number <= 0) fail(line, `${name} 必须大于 0`);
+    if (!positive && number < 0) fail(line, `${name} 不能小于 0`);
+    return number;
+  });
+}
+
 function parseTableBody(
   lines: Array<{ text: string; line: number }>,
   caption: string,
@@ -491,6 +566,9 @@ function parseTableBody(
   placement: TablePlacement,
   firstColumnHeader: boolean,
   scale: number,
+  mergesAttr: string | undefined,
+  colWidthsAttr: string | undefined,
+  rowHeightsAttr: string | undefined,
   blockLine: number,
 ): MdTableBlock {
   const rows = lines.filter(({ text }) => text.trim());
@@ -519,6 +597,26 @@ function parseTableBody(
   if (!body.some((row) => row.some((cell) => hasVisibleRich(cell)))) {
     fail(blockLine, "表格至少需要一个非空数据单元格");
   }
+  const merges = parseTableMergesAttr(
+    mergesAttr,
+    header.length,
+    body.length,
+    blockLine,
+  );
+  const colWidths = parseTableNumberListAttr(
+    colWidthsAttr,
+    header.length,
+    "colWidths",
+    blockLine,
+    true,
+  );
+  const rowHeights = parseTableNumberListAttr(
+    rowHeightsAttr,
+    body.length + 1,
+    "rowHeights",
+    blockLine,
+    false,
+  );
   return {
     kind: "table",
     pane,
@@ -529,6 +627,9 @@ function parseTableBody(
     placement,
     firstColumnHeader,
     scale,
+    ...(merges ? { merges } : {}),
+    ...(colWidths ? { colWidths } : {}),
+    ...(rowHeights ? { rowHeights } : {}),
     line: blockLine,
   };
 }
@@ -572,6 +673,9 @@ function finishBlockInner(pending: PendingBlock, slide: MdSlide): MdBlock {
       "placement",
       "firstColumnHeader",
       "scale",
+      "merges",
+      "colWidths",
+      "rowHeights",
       "centered",
       "offsetX",
       "offsetY",
@@ -712,6 +816,9 @@ function finishBlockInner(pending: PendingBlock, slide: MdSlide): MdBlock {
     placement,
     firstColumnHeader,
     parseScale(attrs.scale, line),
+    attrs.merges,
+    attrs.colWidths,
+    attrs.rowHeights,
     line,
   );
 }
