@@ -20,6 +20,7 @@ import { themeVars } from "../lib/palettes";
 import {
   orderedBlocks,
   paneBlocks,
+  paneLabel,
   TABLE_TEXT_INSET,
 } from "../lib/layout";
 import {
@@ -147,6 +148,7 @@ interface SlidePreviewProps {
     blockId: string,
     patch: { colWidths?: number[]; rowHeights?: number[] },
   ) => void;
+  showPaneBounds?: boolean;
 }
 
 export function SlidePreview({
@@ -158,6 +160,7 @@ export function SlidePreview({
   assetUrls,
   onBlockMove,
   onTableResize,
+  showPaneBounds = false,
 }: SlidePreviewProps) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(0.39);
@@ -384,11 +387,14 @@ export function SlidePreview({
           className="slide-figure-layout"
           key={block.id}
           data-block-id={block.id}
-          style={{
-            transform: `scale(${block.scale})`,
-          }}
         >
-          <figure className="slide-figure">
+          <figure
+            className="slide-figure"
+            style={{
+              transform: `scale(${block.scale})`,
+              transformOrigin: "center top",
+            }}
+          >
             {block.src ? (
               <img
                 src={assetUrls?.get(block.src) ?? block.src}
@@ -776,6 +782,11 @@ export function SlidePreview({
                   fullCentered ? " is-centered" : ""
                 }`}
               >
+                {showPaneBounds && slide.layout === "full" && (
+                  <div className="slide-pane-bounds" aria-hidden="true">
+                    <span>整页</span>
+                  </div>
+                )}
                 {slide.layout === "full"
                   ? fullBlocks.map(renderBlock)
                   : paneBlocks(slide).map((blocks, paneIndex) => (
@@ -788,6 +799,11 @@ export function SlidePreview({
                         data-pane={paneIndex}
                         key={paneIndex}
                       >
+                        {showPaneBounds && (
+                          <div className="slide-pane-bounds" aria-hidden="true">
+                            <span>{paneLabel(slide.layout, paneIndex)}</span>
+                          </div>
+                        )}
                         {blocks.map(renderBlock)}
                       </div>
                     ))}

@@ -2034,6 +2034,7 @@ p {
 }
 
 .slide-content {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -2063,11 +2064,38 @@ p {
 }
 
 .slide-pane {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 18px;
   min-width: 0;
   min-height: 0;
+}
+
+.slide-pane-bounds {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  border: 2px dashed var(--primary);
+  border-color: color-mix(in srgb, var(--primary) 55%, transparent);
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.025);
+  background: color-mix(in srgb, var(--primary) 5%, transparent);
+  pointer-events: none;
+}
+
+.slide-pane-bounds span {
+  position: absolute;
+  top: 6px;
+  left: 8px;
+  padding: 2px 7px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.9);
+  color: var(--primary);
+  font-size: 16px;
+  line-height: 20px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
 }
 
 .slide-content.is-centered,

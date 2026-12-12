@@ -144,89 +144,35 @@ export async function auditWebLayout(
       if (!content) continue;
       const contentRect = content.getBoundingClientRect();
 
-      for (const table of pageEl.querySelectorAll<HTMLElement>(".slide-table")) {
-        if (outside(table.getBoundingClientRect(), contentRect, ["left", "right"])) {
-          add(slide, section, null, null, "表格超出页面正文范围");
-        }
-      }
-      for (const caption of pageEl.querySelectorAll<HTMLElement>(
-        ".slide-table-caption",
-      )) {
-        if (outside(caption.getBoundingClientRect(), contentRect, ["left", "right"])) {
-          add(slide, section, null, null, "表注超出页面正文范围");
-        }
-      }
-      for (const figure of pageEl.querySelectorAll<HTMLElement>(".slide-figure")) {
-        if (outside(figure.getBoundingClientRect(), contentRect, ["left", "right"])) {
-          add(slide, section, null, null, "图片超出页面正文范围");
-        }
-        const image = figure.querySelector("img");
-        if (image?.complete && image.naturalWidth === 0) {
-          add(slide, section, null, null, "图片无法加载");
-        }
-      }
+      const innerSelector =
+        ".slide-table, .slide-table-caption, .slide-figure, .slide-code-pre, .slide-references, .slide-bullets, .slide-block";
 
-      if (slide.layout === "full") {
-        if (content.scrollHeight > content.clientHeight + 1) {
-          add(slide, section, null, null, "内容超出版面高度");
-        }
+      const inspectBounds = (
+        root: HTMLElement,
+        bounds: DOMRect,
+        paneIndex: number | null,
+        prefix: string,
+      ) => {
         for (const blockEl of Array.from(
-          content.querySelectorAll<HTMLElement>("[data-block-id]"),
-        )) {
-          if (outside(blockEl.getBoundingClientRect(), contentRect, ["top", "bottom"])) {
-            const blockId = blockEl.dataset.blockId ?? null;
-            add(
-              slide,
-              section,
-              null,
-              blockId,
-              `${blockKind(blockId ?? "", slide)}超出版面高度`,
-            );
-          }
-        }
-        continue;
-      }
-
-      const paneElements = Array.from(
-        pageEl.querySelectorAll<HTMLElement>(".slide-pane"),
-      );
-      paneElements.forEach((paneEl, paneIndex) => {
-        const paneRect = paneEl.getBoundingClientRect();
-        if (
-          paneEl.scrollHeight > paneEl.clientHeight + 1 ||
-          paneEl.scrollWidth > paneEl.clientWidth + 1
-        ) {
-          add(
-            slide,
-            section,
-            paneIndex,
-            null,
-            `${paneLabel(slide.layout, paneIndex)}版面内容超出版面`,
-          );
-        }
-        for (const blockEl of Array.from(
-          paneEl.querySelectorAll<HTMLElement>("[data-block-id]"),
+          root.querySelectorAll<HTMLElement>("[data-block-id]"),
         )) {
           const blockId = blockEl.dataset.blockId ?? null;
-          if (outside(blockEl.getBoundingClientRect(), paneRect, ["top", "bottom"])) {
-            add(
-              slide,
-              section,
-              paneIndex,
-              blockId,
-              `${paneLabel(slide.layout, paneIndex)}版面的${blockKind(
-                blockId ?? "",
-                slide,
-              )}超出版面高度`,
-            );
+          const kind = blockKind(blockId ?? "", slide);
+          if (
+            outside(blockEl.getBoundingClientRect(), bounds, [
+              "left",
+              "right",
+              "top",
+              "bottom",
+            ])
+          ) {
+            add(slide, section, paneIndex, blockId, `${prefix}${kind}超出版面`);
           }
           for (const inner of Array.from(
-            blockEl.querySelectorAll<HTMLElement>(
-              ".slide-table, .slide-table-caption, .slide-figure",
-            ),
+            blockEl.querySelectorAll<HTMLElement>(innerSelector),
           )) {
             if (
-              outside(inner.getBoundingClientRect(), paneRect, [
+              outside(inner.getBoundingClientRect(), bounds, [
                 "left",
                 "right",
                 "top",
@@ -238,25 +184,41 @@ export async function auditWebLayout(
                 section,
                 paneIndex,
                 blockId,
-                `${paneLabel(slide.layout, paneIndex)}版面的${blockKind(
-                  blockId ?? "",
-                  slide,
-                )}超出版面`,
+                `${prefix}${kind}超出版面`,
               );
             }
           }
         }
-        for (const image of Array.from(paneEl.querySelectorAll("img"))) {
+        for (const image of Array.from(root.querySelectorAll("img"))) {
           if (image.complete && image.naturalWidth === 0) {
             add(
               slide,
               section,
               paneIndex,
               null,
-              `${paneLabel(slide.layout, paneIndex)}版面有图片无法加载`,
+              paneIndex === null
+                ? "图片无法加载"
+                : `${prefix}有图片无法加载`,
             );
           }
         }
+      };
+
+      if (slide.layout === "full") {
+        inspectBounds(content, contentRect, null, "");
+        continue;
+      }
+
+      const paneElements = Array.from(
+        pageEl.querySelectorAll<HTMLElement>(".slide-pane"),
+      );
+      paneElements.forEach((paneEl, paneIndex) => {
+        inspectBounds(
+          paneEl,
+          paneEl.getBoundingClientRect(),
+          paneIndex,
+          `${paneLabel(slide.layout, paneIndex)}版面的`,
+        );
       });
     }
 

@@ -79,7 +79,6 @@ import { parseDeckMarkdown } from "../lib/mdimport/parse";
 import { buildProjectFromDeck } from "../lib/mdimport/build";
 import { MarkdownImportError } from "../lib/mdimport/types";
 import { CompileError, compileProject, describeCompileError } from "../lib/compile";
-import { auditWebLayout } from "../lib/layoutAudit";
 import type { GeneratedDeck } from "../lib/texgen/generate";
 import {
   importMarkdownAssets,
@@ -3621,30 +3620,11 @@ export function Editor({
           ? total + 3
           : (pageMap.get(selectedId) ?? 0) + 2;
 
-  const ensureLayoutAllowed = async (): Promise<boolean> => {
-    try {
-      onToast("正在检查版面");
-      const issues = await auditWebLayout(project, assetUrls);
-      if (issues.length > 0) {
-        const first = issues[0];
-        onToast(
-          `${first.sectionTitle} / “${first.slideTitle}”：${first.message}`,
-        );
-        return false;
-      }
-      return true;
-    } catch (error) {
-      onToast(error instanceof Error ? error.message : "版面检查失败");
-      return false;
-    }
-  };
-
   const exportPdf = async () => {
     if (compiling) {
       onToast("编译中");
       return;
     }
-    if (!(await ensureLayoutAllowed())) return;
     let data = pdfRef.current;
     if (isDesktop && (dirty || !data)) {
       data = await compileNow();
@@ -3666,7 +3646,6 @@ export function Editor({
       onToast("编译中");
       return;
     }
-    if (!(await ensureLayoutAllowed())) return;
     let data = pdfRef.current;
     if (isDesktop && (dirty || !data)) {
       data = await compileNow();
@@ -3709,7 +3688,6 @@ export function Editor({
   };
 
   const exportLatexProject = async () => {
-    if (!(await ensureLayoutAllowed())) return;
     if (isDesktop) {
       onToast("正在预编译版面");
       try {
@@ -5785,6 +5763,7 @@ export function Editor({
                     onTableResize={(blockId, patch) =>
                       updateBlockAnywhere(blockId, patch)
                     }
+                    showPaneBounds
                   />
                 )}
               </div>
