@@ -2431,7 +2431,7 @@ p {
   color: var(--primary);
   text-align: center;
   margin: 0;
-  padding: 0 0 8px;
+  padding: 0 0 10px;
 }
 
 .slide-table {
@@ -2508,7 +2508,7 @@ p {
 
 .slide-table th,
 .slide-table td {
-  padding: calc(8px * var(--table-scale, 1)) calc(18px * var(--table-scale, 1));
+  padding: calc(8px * var(--table-row-spacing, 1)) calc(18px * var(--table-scale, 1));
   border-bottom: 1px solid #c1c6c8;
   text-align: center;
   white-space: nowrap;
@@ -3330,6 +3330,35 @@ p {
 
 .table-size-field input:focus {
   border-color: var(--primary);
+}
+
+.table-spacing-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.table-spacing-row input[type="range"] {
+  width: 140px;
+  accent-color: var(--primary);
+}
+
+.table-spacing-presets {
+  display: flex;
+  gap: 4px;
+}
+
+.table-spacing-presets .mini-btn.active {
+  border-color: var(--primary);
+  background: var(--soft);
+  color: var(--primary);
+}
+
+.table-size-hint {
+  margin-top: 5px;
+  font-size: 10px;
+  color: var(--faint);
 }
 
 .paste-hint {

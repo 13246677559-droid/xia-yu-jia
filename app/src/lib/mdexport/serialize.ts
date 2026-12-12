@@ -237,6 +237,9 @@ function serializeTableBlock(block: TableBlock, slide: Slide): string[] {
       ),
     );
   }
+  if (block.rowSpacing !== undefined && block.rowSpacing !== 1) {
+    attrs.push(`rowSpacing=${numberText(block.rowSpacing, "rowSpacing")}`);
+  }
   attrs.push(...commonAttrs(block, slide));
   const lines = [directive("table", attrs)];
   lines.push(

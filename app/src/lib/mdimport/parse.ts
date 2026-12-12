@@ -569,6 +569,7 @@ function parseTableBody(
   mergesAttr: string | undefined,
   colWidthsAttr: string | undefined,
   rowHeightsAttr: string | undefined,
+  rowSpacingAttr: string | undefined,
   blockLine: number,
 ): MdTableBlock {
   const rows = lines.filter(({ text }) => text.trim());
@@ -617,6 +618,13 @@ function parseTableBody(
     blockLine,
     false,
   );
+  let rowSpacing: number | undefined;
+  if (rowSpacingAttr !== undefined) {
+    rowSpacing = Number(rowSpacingAttr);
+    if (!Number.isFinite(rowSpacing) || rowSpacing < 0.6 || rowSpacing > 2.5) {
+      fail(blockLine, "rowSpacing 必须在 0.6 到 2.5 之间");
+    }
+  }
   return {
     kind: "table",
     pane,
@@ -630,6 +638,7 @@ function parseTableBody(
     ...(merges ? { merges } : {}),
     ...(colWidths ? { colWidths } : {}),
     ...(rowHeights ? { rowHeights } : {}),
+    ...(rowSpacing !== undefined ? { rowSpacing } : {}),
     line: blockLine,
   };
 }
@@ -676,6 +685,7 @@ function finishBlockInner(pending: PendingBlock, slide: MdSlide): MdBlock {
       "merges",
       "colWidths",
       "rowHeights",
+      "rowSpacing",
       "centered",
       "offsetX",
       "offsetY",
@@ -819,6 +829,7 @@ function finishBlockInner(pending: PendingBlock, slide: MdSlide): MdBlock {
     attrs.merges,
     attrs.colWidths,
     attrs.rowHeights,
+    attrs.rowSpacing,
     line,
   );
 }

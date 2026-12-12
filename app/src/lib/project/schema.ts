@@ -375,6 +375,13 @@ function parseTableBlock(
           rows.length + 1,
           `${path}.rowHeights`,
         );
+  let rowSpacing: number | undefined;
+  if (record.rowSpacing !== undefined) {
+    rowSpacing = asNumber(record.rowSpacing, `${path}.rowSpacing`);
+    if (rowSpacing < 0.6 || rowSpacing > 2.5) {
+      fail(`${path}.rowSpacing`, "必须在 0.6 到 2.5 之间");
+    }
+  }
   return {
     id: asString(record.id, `${path}.id`),
     kind: "table",
@@ -391,6 +398,7 @@ function parseTableBlock(
     ...(merges && merges.length > 0 ? { merges } : {}),
     ...(colWidths ? { colWidths } : {}),
     ...(rowHeights ? { rowHeights } : {}),
+    ...(rowSpacing !== undefined ? { rowSpacing } : {}),
   };
 }
 

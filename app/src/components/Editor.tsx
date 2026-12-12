@@ -4369,6 +4369,7 @@ export function Editor({
       const tableLayout = layoutTable(grid, block.merges);
       const weights = normalizeColumnWeights(grid, block.merges, block.colWidths);
       const heights = normalizeRowHeights(block.rowHeights, grid.length);
+      const rowSpacing = block.rowSpacing ?? 1;
       const columns = block.header.length;
       const active =
         tableFocus.tableId === block.id
@@ -4624,7 +4625,7 @@ export function Editor({
             </label>
           </div>
           <details className="table-size-details">
-            <summary>列宽和行高</summary>
+            <summary>列宽、行高和行距</summary>
             <div className="table-size-block">
               <div className="table-size-head">
                 <span>列宽</span>
@@ -4679,12 +4680,58 @@ export function Editor({
                 ))}
               </div>
             </div>
+            <div className="table-size-block">
+              <div className="table-size-head">
+                <span>行距</span>
+                <span>{Math.round(rowSpacing * 100)}%</span>
+              </div>
+              <div className="table-spacing-row">
+                <input
+                  type="range"
+                  min="0.8"
+                  max="2"
+                  step="0.05"
+                  value={rowSpacing}
+                  onChange={(event) =>
+                    updateBlockAnywhere(block.id, {
+                      rowSpacing: Number(event.target.value),
+                    })
+                  }
+                />
+                <div className="table-spacing-presets">
+                  {[
+                    ["紧凑", 0.9],
+                    ["标准", 1],
+                    ["宽松", 1.3],
+                  ].map(([label, value]) => (
+                    <button
+                      key={label as string}
+                      className={`mini-btn ${
+                        Math.abs(rowSpacing - (value as number)) < 0.001
+                          ? "active"
+                          : ""
+                      }`}
+                      onClick={() =>
+                        updateBlockAnywhere(block.id, {
+                          rowSpacing: value as number,
+                        })
+                      }
+                    >
+                      {label as string}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="table-size-hint">
+                控制行与行之间的留白，不改变字号和列宽
+              </div>
+            </div>
           </details>
           <LayoutControls
             scale={block.scale}
             offsetX={block.offsetX}
             offsetY={block.offsetY}
-            scaleLabel="间距"
+            scaleLabel="列间距"
             onChange={(patch) => updateBlockAnywhere(block.id, patch)}
           />
         </div>

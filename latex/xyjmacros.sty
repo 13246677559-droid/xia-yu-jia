@@ -240,14 +240,18 @@
   }\par
 }
 
-\newcommand{\xyjtable}[6]{%
+\newcommand{\xyjtable}[7]{%
   \refstepcounter{xyjtable}%
   \vspace*{#4}%
   \par\vtop{\hsize=\linewidth
     \begingroup
     \pgfmathsetlength{\tabcolsep}{2.25mm*#2}%
-    \pgfmathsetmacro{\xyjtablestretch}{1.15*#2}%
+    \pgfmathsetmacro{\xyjtablestretch}{1.2*#6}%
     \renewcommand{\arraystretch}{\xyjtablestretch}%
+    \setlength{\heavyrulewidth}{1.5bp}%
+    \setlength{\lightrulewidth}{1bp}%
+    \setlength{\aboverulesep}{0pt}%
+    \setlength{\belowrulesep}{0pt}%
     \setlength{\xyjtablearea}{\dimexpr\linewidth-\leftmargini\relax}%
     \setlength{\xyjtablefit}{\xyjtablearea}%
     \addtolength{\xyjtablefit}{-0.5pt}%
@@ -258,7 +262,7 @@
       \addtolength{\xyjtablefit}{#3}%
       \addtolength{\xyjtablefit}{#3}%
     \fi
-    \sbox{\xyjtablesave}{{\color{xyjPrimary}\sffamily\fontsize{7}{10.6}\selectfont #6}}%
+    \sbox{\xyjtablesave}{{\color{xyjPrimary}\sffamily\fontsize{7}{10.6}\selectfont #7}}%
     \setlength{\xyjtablewidth}{\wd\xyjtablesave}%
     \ifdim\xyjtablewidth>\xyjtablearea
       \errmessage{XYJ_TABLE_TOO_WIDE: page \thexyjpage\space table is too wide}%
@@ -286,7 +290,7 @@
       \begin{minipage}[t]{\xyjtablewidth}
         \centering
         \ifstrempty{#5}{}{%
-          {\sffamily\fontsize{5}{7}\selectfont\bfseries\color{xyjPrimary}表~\thexyjtable\quad #5}\par\vspace{1mm}%
+          {\sffamily\fontsize{5}{7}\selectfont\bfseries\color{xyjPrimary}表~\thexyjtable\quad #5}\par\vspace{6bp}%
         }%
         \usebox{\xyjtablesave}%
       \end{minipage}%

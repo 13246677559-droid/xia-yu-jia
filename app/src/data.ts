@@ -132,6 +132,7 @@ export function makeTableBlock(
     ...(input.merges ? { merges: input.merges } : {}),
     ...(input.colWidths ? { colWidths: input.colWidths } : {}),
     ...(input.rowHeights ? { rowHeights: input.rowHeights } : {}),
+    ...(input.rowSpacing !== undefined ? { rowSpacing: input.rowSpacing } : {}),
   };
 }
 

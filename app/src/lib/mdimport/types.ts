@@ -141,6 +141,7 @@ export interface MdTableBlock {
   merges?: TableMerge[];
   colWidths?: number[];
   rowHeights?: number[];
+  rowSpacing?: number;
   line: number;
 }
 

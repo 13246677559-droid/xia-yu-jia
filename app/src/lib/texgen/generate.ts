@@ -250,6 +250,13 @@ function tableBlockTex(block: TableBlock, path: string): string | null {
   });
   const scale = requiredNumber(block.scale, `${path} 的缩放比例`);
   if (scale <= 0) fail(`${path} 的缩放比例必须大于 0`);
+  const rowSpacing = requiredNumber(
+    block.rowSpacing ?? 1,
+    `${path} 的行距`,
+  );
+  if (rowSpacing < 0.6 || rowSpacing > 2.5) {
+    fail(`${path} 的行距必须在 0.6 到 2.5 之间`);
+  }
   const offsetX = requiredNumber(block.offsetX, `${path} 的水平偏移`);
   const offsetY = requiredNumber(block.offsetY, `${path} 的垂直偏移`);
   const caption = richToTex(
@@ -372,7 +379,7 @@ ${header}
 ${rows}
     \\bottomrule
   \\end{tabular}`;
-  return `\\xyjtable{${placementLetter(block.placement)}}{${numberText(scale)}}{${offsetCm(offsetX)}}{${offsetCm(offsetY)}}{${caption}}{${tabular}}`;
+  return `\\xyjtable{${placementLetter(block.placement)}}{${numberText(scale)}}{${offsetCm(offsetX)}}{${offsetCm(offsetY)}}{${caption}}{${numberText(rowSpacing)}}{${tabular}}`;
 }
 
 function blockSequenceTex(

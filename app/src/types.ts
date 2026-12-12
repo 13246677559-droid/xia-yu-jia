@@ -122,6 +122,7 @@ export interface TableBlock {
   offsetY: number;
   colWidths?: number[];
   rowHeights?: number[];
+  rowSpacing?: number;
   merges?: TableMerge[];
 }
 

@@ -439,6 +439,7 @@ export function SlidePreview({
                     : "center",
               paddingLeft: TABLE_TEXT_INSET,
               "--table-scale": block.scale,
+              "--table-row-spacing": block.rowSpacing ?? 1,
             } as CSSProperties
           }
         >

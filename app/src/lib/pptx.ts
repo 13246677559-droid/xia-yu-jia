@@ -1048,6 +1048,7 @@ export async function exportPptx(
             block.rowHeights,
             grid.length,
           );
+          const rowSpacing = block.rowSpacing ?? 1;
           const columns = block.header.length;
           if (columns === 0) continue;
           const offsetXIn = (block.offsetX ?? 0) / PX_PER_IN;
@@ -1113,7 +1114,9 @@ export async function exportPptx(
                 Math.max(0.2, width),
                 14 * cellScale,
               );
-              const height = (0.08 + lines * 0.26) / Math.max(1, cell.rowSpan);
+              const height =
+                ((0.08 + lines * 0.26) * rowSpacing) /
+                Math.max(1, cell.rowSpan);
               required = Math.max(required, height);
             }
             return Math.max(0.32, required);
